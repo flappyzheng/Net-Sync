@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2
+- KCP transport: `KcpNetTransport` (`NetTransportKind.Kcp = 2`) — reliable UDP, protocol & parameters modeled on Fantasy (5-byte `[KcpHeader][ChannelId LE]` header, Request/WaitConfirm/Confirm/RepeatChannelId/ReceiveData/Disconnect handshake, MTU 470, nodelay 1/5/2/1, windows 8192/65535, minrto 30ms); large messages fragmented automatically; `Token` / `HandshakeTokenValidator` optional handshake check
+- TCP transport: optional token handshake (`Token` / `HandshakeTokenValidator`, sent as first frame), 8MB frame length guard (invalid length closes connection, same spirit as Fantasy's outer packet parser)
+- WebSocket transport: WebGL browser bridge (`Runtime/Plugins/WebGL/NetSyncWebSocket.jslib`) so WebGL clients can connect to native `WebSocketNetTransport` / Fantasy Gate; native implementation unchanged (zero dependency, works on pure .NET server)
+- Unity `NetworkManager`: `Token` / `TokenValidator`, `NetTransportKind.Kcp`
+- Third-party notices (`THIRD_PARTY_NOTICES.md`): Fantasy-Next (MIT) KCP port & WebGL bridge
+
 ## 1.0.1
 - `WebSocketNetTransport.HandshakePathValidator` / `NetworkManager.PathValidator`: optional server-side WebSocket handshake validation (return non-empty reason → HTTP 401 + close), client `Path` / `WebSocketPath` supports query strings (e.g. `/?ticket=...`)
 - AI skill: `Plugins~/netsync/` (`SKILL.md` + `references/`, install instructions in `Plugins~/netsync/README.md`)

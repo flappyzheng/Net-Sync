@@ -106,9 +106,10 @@ public interface INetTransport
 
 | 实现 | 说明 |
 | --- | --- |
-| `WebSocketNetTransport`（默认） | RFC 6455 握手 + 二进制帧，客户端/服务端同一实现；`Path` 握手路径（可带 `?ticket=...`）；服务端 `HandshakePathValidator`（`Func<string,string?>`：请求目标 → `null` 放行 / 非空拒绝原因，回 HTTP 401 并断开）；支持 7/16/64 位帧长、分片、Ping/Pong/Close，单消息上限 8MB；只跑 `ws://`，`wss://` 由 LB/Nginx 终止；**WebGL 下不可用**（抛 `NotSupportedException`） |
-| `TcpNetTransport` | 4 字节小端长度前缀 + payload，裸 TCP；WebGL 下不可用 |
-| 自定义 | 实现 `INetTransport` 即可（WebGL/Fantasy 房间通道、KCP 等） |
+| `WebSocketNetTransport`（默认） | RFC 6455 握手 + 二进制帧，客户端/服务端同一实现；`Path` 握手路径（可带 `?ticket=...`）；服务端 `HandshakePathValidator`（`Func<string,string?>`：请求目标 → `null` 放行 / 非空拒绝原因，回 HTTP 401 并断开）；支持 7/16/64 位帧长、分片、Ping/Pong/Close，单消息上限 8MB；只跑 `ws://`，`wss://` 由 LB/Nginx 终止；**WebGL 下切到浏览器 WebSocket 桥接（仅客户端，`Runtime/Plugins/WebGL/NetSyncWebSocket.jslib`）**，`Path` 可直接写完整 `wss://` 地址 |
+| `TcpNetTransport` | 4 字节小端长度前缀 + payload，裸 TCP；单帧上限 8MB（超限断开）；可选 `Token`（客户端首帧）与 `HandshakeTokenValidator`（服务端首帧校验，返回非空即断开）；WebGL 下抛 `NotSupportedException` |
+| `KcpNetTransport` | 可靠 UDP（KCP，协议/参数对齐 Fantasy）：UDP 包 = `[1B KcpHeader][4B ChannelId LE][payload]`，握手 RequestConnection → WaitConfirmConnection → ConfirmConnection → ConfirmConnection（冲突回 RepeatChannelId，断开回 Disconnect）；MTU 470、nodelay(1,5,2,1)、sndwnd 8192 / rcvwnd 65535、minrto 30ms；大消息自动分片重组，单消息上限 8MB；可选 `Token`（随 RequestConnection 发送）与 `HandshakeTokenValidator`（返回非空回 Disconnect 带原因）；WebGL 下抛 `NotSupportedException` |
+| 自定义 | 实现 `INetTransport` 即可（Fantasy 房间通道等） |
 
 事件/数据约定：
 - 一个 `DataReceived` 的 `byte[]` 就是一条完整 NetSync 消息（传输层负责拆包/粘包）；
@@ -118,7 +119,7 @@ public interface INetTransport
 
 ## 5. Unity 层
 
-- `NetSync.NetworkManager`（`MonoBehaviour`，`[DisallowMultipleComponent]`）：`Port / Address / MaxConnections / TransportKind / WebSocketPath / PathValidator`；`StartLocal() / StartHost() / StartServer() / StartClient() / StopNetwork()`；`World`；静态 `Singleton`；静态 `RegisterPrefab(key, prefab)`；`Update` 驱动 `World.Tick(Time.unscaledDeltaTime)`。`Awake` 设置 `NetLog` 输出到 `Debug.LogWarning/LogError`。
+- `NetSync.NetworkManager`（`MonoBehaviour`，`[DisallowMultipleComponent]`）：`Port / Address / MaxConnections / TransportKind / WebSocketPath / PathValidator / Token / TokenValidator`；`StartLocal() / StartHost() / StartServer() / StartClient() / StopNetwork()`；`World`；静态 `Singleton`；静态 `RegisterPrefab(key, prefab)`；`Update` 驱动 `World.Tick(Time.unscaledDeltaTime)`。`Awake` 设置 `NetLog` 输出到 `Debug.LogWarning/LogError`。`CreateTransport` 按 `TransportKind` 创建对应传输并注入 `PathValidator`（WebSocket）或 `Token` / `TokenValidator`（Tcp / Kcp）。
 - `NetSync.NetworkIdentity`（`MonoBehaviour`）：`[SerializeField] _netId`、`_prefabKey`；`NetId / PrefabKey / OwnerConnectionId / IsSpawned`；`Spawn()`（仅服务器，动态对象）。
 - `NetSync.NetworkBehaviour`（`MonoBehaviour`，实现 `INetLifecycle`）：`IsServer / IsClient / IsHost / IsOwner / IsClientReady / NetId / Identity / World`；virtual `OnStartServer/OnStartClient/OnStopServer/OnStopClient`；protected `SendCommand / SendClientRpc / SendTargetRpc / InvokeGuarded`。
 
@@ -128,5 +129,5 @@ public interface INetTransport
 
 - `INetLifecycle`：`OnStartServer / OnStartClient / OnStopServer / OnStopClient`——纯 .NET 业务类可选实现；Unity 侧由 `NetworkBehaviour` 提供 virtual 方法。
 - `NetLog.Warning(string)` / `NetLog.Error(string)`：默认写 `Console.WriteLine`；Unity 层在 `NetworkManager.Awake` 接到 `Debug.LogWarning/LogError`。
-- `NetTransportKind`：`Tcp = 0`，`WebSocket = 1`。
+- `NetTransportKind`：`Tcp = 0`，`WebSocket = 1`，`Kcp = 2`。
 - `NetWorldMode`：`None / Server / Client / Host`（`Local` 即 Host + 本地连接）。

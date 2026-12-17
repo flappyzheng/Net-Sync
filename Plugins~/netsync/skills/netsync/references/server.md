@@ -72,8 +72,8 @@ using NetSync;
 
 var world = new NetWorld();
 
-// 生产可改用 WebSocket（前面挂 Nginx 终止 TLS）
-var transport = new WebSocketNetTransport(); // 或 new TcpNetTransport()
+// 生产可改用 WebSocket（前面挂 Nginx 终止 TLS）或 KCP（UDP，低延迟）
+var transport = new WebSocketNetTransport(); // 或 new TcpNetTransport() / new KcpNetTransport()
 world.StartServer(transport, 28800);         // 纯 Server：无本地客户端，IsServer=true, IsClient=false
 
 var player = new PlayerNet();                // 也可以传多个行为：new object[] { playerNet, scoreNet }
@@ -104,15 +104,21 @@ while (true)
 ## 4. 握手校验（.NET 服务端）
 
 ```csharp
-var transport = new WebSocketNetTransport
+// WebSocket：校验请求目标
+var ws = new WebSocketNetTransport
 {
     // target = 请求目标（路径 + 查询串），返回 null 放行，返回原因则回 HTTP 401 并断开
     HandshakePathValidator = target => target == "/?ticket=ok" ? null : "bad ticket",
 };
-world.StartServer(transport, 28800);
+// KCP / TCP：校验握手令牌（KCP 在 RequestConnection，TCP 在首帧）
+var kcp = new KcpNetTransport
+{
+    HandshakeTokenValidator = token => token == "ok" ? null : "bad ticket",
+};
+world.StartServer(ws, 28800);
 ```
 
-客户端（Unity `NetworkManager.WebSocketPath` 或 `WebSocketNetTransport.Path`）写 `"/?ticket=ok"` 即可。
+客户端（Unity `NetworkManager` 或对应传输）：WebSocket 写 `Path = "/?ticket=ok"`；KCP / TCP 设 `Token = "ok"`。
 所有校验逻辑都在握手阶段完成，未通过校验的连接不会产生 `ClientConnected`、也不会进入 `NetWorld`。
 
 ## 5. 专用战斗服 + 大厅分房（架构模式）
@@ -122,7 +128,7 @@ NetSync 只负责「战斗同步」这一段；大厅/注册/结算请用你自�
 ```
 客户端 ──大厅连接──► 大厅 ──(1) 选一个已注册战斗服，签发票据 ticket(HMAC)
    │◄── (2) mode=client, address, port, ticket
-   └──(3) NetSync WebSocket 直连 address:port/?ticket=... ──► 战斗服
+   └──(3) NetSync 直连 address:port（WebSocket ?ticket=... / KCP·TCP Token=ticket） ──► 战斗服
                                                             │ 握手验票 → 绑定对局 → Tick 跑战斗
                                                             │ 结束 → (4) 控制通道上报大厅（带票据）
                                                             ▼

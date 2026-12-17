@@ -31,7 +31,10 @@
 | Host 模式下客户端连接进来后状态缺失 | 连接瞬间全量状态基于当前对象字段值，后续靠 tick 差异 | 确认场景对象在 `StartHost` 前存在并已 `RegisterSceneObject` |
 | 动态对象客机不出现 | `NetworkManager.RegisterPrefab` 未注册 key，或 prefab 上 `_prefabKey` 不一致 | 看 warning `未注册动态预制体 prefabKey=...` |
 | WebSocket 连不上 / 立刻断 | 路径不对（服务端 `PathValidator` 返回 401）；端口被占；`wss` 直连（只支持 ws） | 看 `WebSocket 握手被拒绝` 日志；TLS 放 Nginx/LB |
-| WebGL 抛 `NotSupportedException` | 内置传输不支持 WebGL | 实现 `INetTransport` 适配器（见 `recipes.md` #7） |
+| KCP 连不上 / 一直 ready=false | 服务端没监听 UDP；两端用了不同传输；`TokenValidator` 拒绝（日志 `KCP 握手被拒绝` / `KCP 握手被拒绝: <原因>`）；token 含 `|` 会被票据解析拒绝 | 确认服务端以 `KcpNetTransport` 监听同一端口（UDP）；客户端设 `Token`；看 NetLog |
+| KCP 掉线 | 重传超限 dead_link（网络长时间不通） | 正常断开，业务层做重连；检查丢包/防火墙 UDP |
+| TCP 立刻断开 | `TokenValidator` 拒绝（日志 `TCP 握手被拒绝`）；帧长度非法（>8MB） | 客户端设 `Token`；检查是否混用了非 NetSync 客户端 |
+| WebGL 抛 `NotSupportedException` | 选用了 Tcp / Kcp，或尝试在 WebGL 做服务端 | WebGL 只能用 `WebSocket` 客户端；`WebSocketPath` 可写完整 `wss://` 地址 |
 | IL2CPP 下反射回退的类失效 | link.xml 未保留业务程序集 | 都写成 `partial`，或在 `link.xml` 加 `<assembly fullname="Your.Game" preserve="all" />` |
 | 场景/工程里 `NetworkManager` 二义 CS0104 | 工程里有同名类（如 Colyseus） | 写全 `NetSync.NetworkManager` |
 
@@ -44,7 +47,7 @@
 - [ ] 纯 .NET 回环测过：Local 与 Server+Client 各跑一遍（参考 `RollsRoyceClient/Tools/NetSyncVerify`）
 - [ ] Unity 里：ClientOnly 能收到初始状态与后续变更；Host 的本地表现和远端一致；专用服 `IsClient=false` 不误触发表现
 - [ ] 稳态 tick 零分配（没有在 tick 里 new 数组/闭包/字符串拼接；临时数据用复用的 `NetWriter`）
-- [ ] 握手校验：带合法票据能连上；无票/篡改/过期票据收到 401（`WebSocket 握手被拒绝`）
+- [ ] 握手校验：带合法票据能连上；无票/篡改/过期票据被拒（WebSocket 401 `WebSocket 握手被拒绝`；KCP `KCP 握手被拒绝`；TCP `TCP 握手被拒绝`）
 
 ## 4. 性能注意事项
 

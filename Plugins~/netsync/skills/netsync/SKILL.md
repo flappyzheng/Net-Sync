@@ -1,6 +1,6 @@
 ---
 name: netsync
-description: NetSync 属性驱动的联机同步框架（Unity UPM 包 com.netsync.framework + 纯 .NET Core）：[SyncVar]/[SyncVar(hook=...)]/[Command]/[ClientRpc]/[TargetRpc]/[Server]/[Client]、NetList<T>、NetWorld 的 Local/Host/Server/Client 模式、WebSocket/TCP 传输、Roslyn 源生成器、WebSocket 握手校验。只要项目引用了 com.netsync.framework、asmdef 引用了 NetSync，或代码里出现 NetSync、[SyncVar]、[Command]、[ClientRpc]、[TargetRpc]、NetList<T>、SendCommand/SendClientRpc/SendTargetRpc、NetworkBehaviour/NetworkIdentity/NetSync.NetworkManager，就使用这个 skill——包括安装接入、写同步对象与 RPC、单机/联机共用一套代码、专用服务器与票据握手、服务端复用、排查“客户端没收到/不触发/编译报 NETSYNC001”、性能优化；用户说 NetSync、NetSync 框架、“用 NetSync 写 XX”时也使用。
+description: NetSync 属性驱动的联机同步框架（Unity UPM 包 com.netsync.framework + 纯 .NET Core）：[SyncVar]/[SyncVar(hook=...)]/[Command]/[ClientRpc]/[TargetRpc]/[Server]/[Client]、NetList<T>、NetWorld 的 Local/Host/Server/Client 模式、WebSocket/TCP/KCP 传输（WebSocket 支持 WebGL）、Roslyn 源生成器、握手校验（票据/令牌）。只要项目引用了 com.netsync.framework、asmdef 引用了 NetSync，或代码里出现 NetSync、[SyncVar]、[Command]、[ClientRpc]、[TargetRpc]、NetList<T>、SendCommand/SendClientRpc/SendTargetRpc、NetworkBehaviour/NetworkIdentity/NetSync.NetworkManager，就使用这个 skill——包括安装接入、写同步对象与 RPC、单机/联机共用一套代码、专用服务器与票据握手、服务端复用、排查“客户端没收到/不触发/编译报 NETSYNC001”、性能优化；用户说 NetSync、NetSync 框架、“用 NetSync 写 XX”时也使用。
 ---
 
 # NetSync
@@ -31,7 +31,7 @@ NetSync 是一个 Mirror 风格、但**没有 IL 织入（weaver）**的联机�
 ```
 
 - 本地开发：`"file:../相对路径/NetSync"`（相对 `Packages/` 目录；改了本地代码立即生效，但 UPM 不会提示更新，需手动点刷新/Resolve）
-- 锁定版本：`"https://github.com/flappyzheng/Net-Sync.git#v1.0.1"`（或 commit hash）
+- 锁定版本：`"https://github.com/flappyzheng/Net-Sync.git#v1.0.2"`（或 commit hash）
 
 或把整个 `NetSync` 文件夹拷到 `Packages/com.netsync.framework`（**保留全部 `.meta`**，尤其 `Analyzer/NetSync.SourceGenerator.dll.meta`，它带 `RoslynAnalyzer` 标签）。
 
@@ -94,14 +94,14 @@ Unity 场景搭建：
 var manager = NetworkManager.Singleton; // 注意工程里若已有同名类，写全 NetSync.NetworkManager
 manager.Address = "127.0.0.1";
 manager.Port = 28800;
-manager.TransportKind = NetTransportKind.WebSocket; // 默认 WebSocket；可切 Tcp
+manager.TransportKind = NetTransportKind.WebSocket; // 默认 WebSocket；可切 Tcp / Kcp（Kcp 走 UDP，延迟最低）
 manager.StartLocal();   // 纯单机：服务器+本地客户端同实例，不监听端口
 manager.StartHost();    // 本地 Host + 监听，可接远端
 manager.StartClient();  // 连远端（或 Host）
 manager.StartServer();  // headless 专用服务器（无本地客户端）
 ```
 
-`NetworkManager` 的属性：`Address / Port / MaxConnections / TransportKind / WebSocketPath / PathValidator / World / Singleton`；实例方法 `StopNetwork()` 停止监听/断开网络（`OnDestroy` 也会自动调用）。生命周期回调：`OnStartServer / OnStartClient / OnStopServer / OnStopClient`。
+`NetworkManager` 的属性：`Address / Port / MaxConnections / TransportKind / WebSocketPath / PathValidator / Token / TokenValidator / World / Singleton`；实例方法 `StopNetwork()` 停止监听/断开网络（`OnDestroy` 也会自动调用）。生命周期回调：`OnStartServer / OnStartClient / OnStopServer / OnStopClient`。
 
 ## 4. 开发流程（推荐顺序，agent 照此推进）
 
@@ -134,8 +134,8 @@ manager.StartServer();  // headless 专用服务器（无本地客户端）
 - 场景对象必须在 `StartXxx` **之前**已经存在于场景里（`NetworkManager.RegisterSceneObjects` 在启动时 `FindObjectsOfType<NetworkIdentity>(true)` 扫描一次）；纯 .NET 里在 `StartXxx` 之后 `RegisterSceneObject` 也可以。
 - 动态对象：服务器 `world.SpawnDynamic(prefabKey, behaviours)`（Unity：物体挂 `NetworkIdentity` + `_prefabKey`，`NetworkManager.RegisterPrefab(key, prefab)`，服务器上 `identity.Spawn()`）；客户端由 `PrefabSpawnHandler` 实例化同一 prefab；销毁用 `world.DespawnObject(obj)`。
 - 同一个进程只应有一个活跃 `NetWorld`（`NetWorld.Active`）。
-- **WebGL 不支持裸 Socket**：`WebSocketNetTransport` / `TcpNetTransport` 在 WebGL 下会抛 `NotSupportedException`，需要实现 `INetTransport` 适配器（如走 Fantasy 房间通道或浏览器 WebSocket）。
-- `WebSocketNetTransport` 只跑明文 `ws://`（RFC 6455，含 7/16/64 位帧长、分片、Ping/Pong/Close，单帧上限 8MB）；`wss://` 由 Nginx/LB 终止 TLS 后转发。`TcpNetTransport` 是 4 字节小端长度前缀。
+- **WebGL 传输限制**：WebGL 只有 `WebSocketNetTransport` 可用（自动走浏览器 WebSocket 桥接 `NetSyncWebSocket.jslib`，仅客户端，可直连原生服务端 / Fantasy Gate；https 页面需 `wss://`，`WebSocketPath` 可直接写完整 wss 地址）；`TcpNetTransport` / `KcpNetTransport`（UDP）在 WebGL 下抛 `NotSupportedException`。
+- `WebSocketNetTransport` 只跑明文 `ws://`（RFC 6455，含 7/16/64 位帧长、分片、Ping/Pong/Close，单消息上限 8MB）；`wss://` 由 Nginx/LB 终止 TLS 后转发。`TcpNetTransport` 是 4 字节小端长度前缀（单帧上限 8MB，超限断开）。`KcpNetTransport` 是可靠 UDP（协议/参数对齐 Fantasy：5 字节 `[KcpHeader][ChannelId]` 头 + KCP conv，MTU 470，nodelay 1/5/2/1，窗口 8192/65535，minrto 30ms；自动分片重组，单消息上限 8MB；服务端/客户端端口号相同但走 UDP；握手 500ms 重试；`Token` 在 RequestConnection 里发给服务端）。
 - IL2CPP：包内 `Runtime/link.xml` 已保留 `NetSync`；非 partial（反射路径）的业务类所在程序集也要在 `link.xml` 保留，或直接写成 `partial` 用生成代码。
 
 ## 6. API 速查
@@ -144,7 +144,7 @@ manager.StartServer();  // headless 专用服务器（无本地客户端）
 | --- | --- |
 | `NetworkBehaviour` | `IsServer / IsClient / IsHost / IsOwner / IsClientReady / NetId / World / Identity`；`SendCommand / SendClientRpc / SendTargetRpc / InvokeGuarded`；`OnStartServer / OnStartClient / OnStopServer / OnStopClient` |
 | `NetworkIdentity` | `NetId / PrefabKey / OwnerConnectionId / IsSpawned / Spawn()` |
-| `NetworkManager` | `Address / Port / MaxConnections / TransportKind / WebSocketPath / PathValidator / World / Singleton`；`StartLocal / StartHost / StartServer / StartClient / StopNetwork`；`RegisterPrefab(key, prefab)` |
+| `NetworkManager` | `Address / Port / MaxConnections / TransportKind / WebSocketPath / PathValidator / Token / TokenValidator / World / Singleton`；`StartLocal / StartHost / StartServer / StartClient / StopNetwork`；`RegisterPrefab(key, prefab)` |
 | `NetWorld` | `IsServer / IsClient / IsHost / IsClientReady / Mode / LocalConnectionId / ServerConnectionCount / SyncIntervalMs / Active`；`StartLocal / StartHost(t,p) / StartServer(t,p) / StartClient(t,h,p) / Stop / Tick(dt)`；`RegisterSceneObject(netId, behaviours) / SpawnDynamic(prefabKey, behaviours, netId=0, owner=-1) / DespawnObject(obj)`；`SendCommand / SendClientRpc / SendTargetRpc / InvokeGuarded` |
 | `NetConnection` | `Id / IsLocal / IsReady` |
 | `NetWriter` / `NetReader` | `WriteByte/Bool/Short/UShort/Int/UInt/Long/ULong/Float/Double/String/Bytes`，`Reset / ToArray / ToArraySegment`；`ReadXxx / Skip / Position / Remaining` |
@@ -170,9 +170,9 @@ manager.StartServer();  // headless 专用服务器（无本地客户端）
 - 纯 .NET 服务器：实现 `INetLifecycle` 的普通类（或 MonoBehaviour）挂 `[SyncVar]`/RPC 特性，`world.RegisterSceneObject` 后 `world.Tick(0.05)` 循环驱动。服务端权威逻辑与 Unity 客户端共享同一份类源码。
 - Unity headless 战斗服：`NetworkManager.StartServer()`（`ServerOnly` 模式，无本地客户端）；服务器端注意用 `IsServer && !IsClient` 判断“专用服”，此时不要等客户端提交才开打以外的本地默认行为。
 - 客户端带票据直连（推荐的大厅分房模式）：
-  - 服务端：`manager.PathValidator = target => target == "/?ticket=ok" ? null : "bad ticket";`（返回非空即回 HTTP 401 并断开，校验在握手阶段完成）；
-  - 客户端：`manager.WebSocketPath = "/?ticket=" + ticket; manager.StartClient();`（`Path` / `WebSocketPath` 支持查询串）；
-  - 票据内容 / 开局数据建议由大厅签发、战斗服本地验签（HMAC），握手通过后再 `RegisterSceneObject` 的业务类即可读到合法对局数据。
+  - WebSocket —— 服务端：`manager.PathValidator = target => target == "/?ticket=ok" ? null : "bad ticket";`（返回非空即回 HTTP 401 并断开，校验在握手阶段完成）；客户端：`manager.WebSocketPath = "/?ticket=" + ticket; manager.StartClient();`（`Path` / `WebSocketPath` 支持查询串）；
+  - KCP / TCP —— 服务端：`manager.TokenValidator = token => token == ticket ? null : "bad ticket";`（KCP 回 Disconnect 带原因，TCP 直接断开）；客户端：`manager.Token = ticket;`（`KcpNetTransport.Token` / `TcpNetTransport.Token` 同理）；
+  - 票据内容 / 开局数据建议由大厅签发、战斗服本地验签（HMAC），握手通过后再 `RegisterSceneObject` 的业务类即可读到合法对局数据。同一份 `BattleTicketAuth.ValidateToken(string ticket)` 可同时接 `PathValidator`（先 `ExtractTicket`）和 `TokenValidator`。
 
 ## 9. 性能
 
@@ -184,7 +184,7 @@ manager.StartServer();  // headless 专用服务器（无本地客户端）
 
 ## 10. 验证与排错（先看这里）
 
-- 官方验证工程：`RollsRoyceClient/Tools/NetSyncVerify`（纯 .NET 控制台，`dotnet run -c Release`，覆盖序列化、Local/Server/Client、Spawn、守卫、TCP、WebSocket、握手校验、源生成器、零分配）。新特性最好先在类似回环测试里跑通再进 Unity。
+- 官方验证工程：`RollsRoyceClient/Tools/NetSyncVerify`（纯 .NET 控制台，`dotnet run -c Release`，覆盖序列化、Local/Server/Client、Spawn、守卫、TCP（含令牌）、WebSocket（含路径校验）、KCP（握手/同步/RPC/>MTU 分片/令牌）、源生成器、零分配）。新特性最好先在类似回环测试里跑通再进 Unity。
 - 常见现象 → 排查表、诊断码、IL2CPP/WebGL 注意事项见 `references/troubleshooting.md`。
 
 ## 11. references 索引

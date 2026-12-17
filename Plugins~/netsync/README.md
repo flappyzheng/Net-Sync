@@ -8,7 +8,7 @@
 
 | Skill | 作用 |
 | --- | --- |
-| `netsync` | NetSync 完整知识：安装接入（Unity UPM / 纯 .NET 服务端）、`[SyncVar]` / `[Command]` / `[ClientRpc]` / `[TargetRpc]` / `[Server]` / `[Client]`、`NetList<T>`、`NetWorld` 四种模式（Local / Host / ServerOnly / ClientOnly）、WebSocket/TCP 传输、Roslyn 源生成器、握手校验（票据直连）、性能与排错 |
+| `netsync` | NetSync 完整知识：安装接入（Unity UPM / 纯 .NET 服务端）、`[SyncVar]` / `[Command]` / `[ClientRpc]` / `[TargetRpc]` / `[Server]` / `[Client]`、`NetList<T>`、`NetWorld` 四种模式（Local / Host / ServerOnly / ClientOnly）、WebSocket/TCP/KCP 传输（WebSocket 支持 WebGL）、Roslyn 源生成器、握手校验（票据/令牌直连）、性能与排错 |
 
 ## 方式一：让 AI 自动安装（推荐）
 
@@ -55,6 +55,6 @@ git sparse-checkout set "Plugins~/netsync/skills"
 
 ## 本仓库里的 NetSync 本体
 
-- 包名 `com.netsync.framework`，命名空间 `NetSync`，UPM 安装：`https://github.com/flappyzheng/Net-Sync.git`（可跟 `#v1.0.1` 锁版本）；
+- 包名 `com.netsync.framework`，命名空间 `NetSync`，UPM 安装：`https://github.com/flappyzheng/Net-Sync.git`（可跟 `#v1.0.2` 锁版本）；
 - 纯 .NET 服务端引用 `Server~/NetSync.Core.csproj`；
 - 使用文档见仓库根目录 `README.md`。

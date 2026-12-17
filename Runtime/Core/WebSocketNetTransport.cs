@@ -736,28 +736,204 @@ namespace NetSync
         }
     }
 #else
-    /// <summary>WebGL 无法使用裸 Socket / 原生 WebSocket；请改用 Fantasy 房间通道适配器实现 INetTransport。</summary>
+    using System.Runtime.InteropServices;
+    using AOT;
+
+    /// <summary>
+    /// WebGL 版 WebSocket 传输：桥接浏览器 WebSocket（Runtime/Plugins/WebGL/NetSyncWebSocket.jslib，参考 Fantasy WebGL 桥接）。
+    /// 浏览器不能监听端口（仅客户端）；可直接连原生 <c>WebSocketNetTransport</c> 服务端 / Fantasy Gate：
+    /// <c>ws://host:port/路径?ticket=...</c>，https 页面需 <c>wss://</c>（由 Nginx/LB 终止 TLS；此时 <see cref="Path"/> 可直接写完整 wss 地址）。
+    /// 浏览器事件按 FIFO 入队、统一在 <see cref="Poll"/> 里派发，业务回调与原生传输一样发生在 NetWorld.Tick 内。
+    /// </summary>
     public sealed class WebSocketNetTransport : INetTransport
     {
+        private delegate void OpenCallback(int socketId);
+        private delegate void MessageCallback(int socketId, IntPtr data, int length);
+        private delegate void CloseCallback(int socketId, int code);
+
+        [DllImport("__Internal")]
+        private static extern void NetSyncWebSocketInit(OpenCallback onOpen, MessageCallback onMessage, CloseCallback onClose);
+
+        [DllImport("__Internal")]
+        private static extern int NetSyncWebSocketConnect(string url);
+
+        [DllImport("__Internal")]
+        private static extern int NetSyncWebSocketSend(int socketId, byte[] data, int length);
+
+        [DllImport("__Internal")]
+        private static extern void NetSyncWebSocketClose(int socketId);
+
+        private static bool _initialized;
+        private static readonly Dictionary<int, WebSocketNetTransport> Instances = new Dictionary<int, WebSocketNetTransport>();
+
+        private readonly Queue<Action> _events = new Queue<Action>();
+        private int _socketId;
+        private bool _connecting;
+        private bool _connected;
+
         public event Action<int>? ClientConnected;
         public event Action<int>? ClientDisconnected;
         public event Action<int, byte[]>? DataReceived;
 
+        /// <summary>客户端握手路径（默认 "/"，可带查询串）；也可以是完整 ws:// 或 wss:// 地址。</summary>
+        public string Path { get; set; } = "/";
+
+        /// <summary>WebGL 端作为客户端不使用该属性（保留与原生传输相同的 API）。</summary>
+        public Func<string, string?>? HandshakePathValidator { get; set; }
+
         public bool IsServerActive => false;
-        public bool IsClientActive => false;
-        public bool IsClientConnected => false;
 
-        public void StartServer(int port) => throw new NotSupportedException("WebGL 请使用 Fantasy 房间通道适配器");
+        public bool IsClientActive => _socketId != 0;
 
-        public void StartClient(string host, int port) => throw new NotSupportedException("WebGL 请使用 Fantasy 房间通道适配器");
+        public bool IsClientConnected => _socketId != 0 && _connected;
 
-        public void Stop() { }
+        public void StartServer(int port) => throw new NotSupportedException("WebGL 不能作为 WebSocket 服务端；请使用原生服务端或 Fantasy Gate");
+
+        public void StartClient(string host, int port)
+        {
+            StopTransport();
+            EnsureInitialized();
+
+            var url = BuildUrl(host, port);
+            var socketId = NetSyncWebSocketConnect(url);
+            if (socketId <= 0)
+            {
+                NetLog.Error($"WebGL WebSocket 创建失败: {url}（https 页面只能连 wss://）");
+                return;
+            }
+
+            _socketId = socketId;
+            _connecting = true;
+            _connected = false;
+            Instances[socketId] = this;
+        }
+
+        private string BuildUrl(string host, int port)
+        {
+            var path = string.IsNullOrEmpty(Path) ? "/" : Path;
+            if (path.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
+            {
+                return path;
+            }
+
+            if (path[0] != '/') path = "/" + path;
+            return "ws://" + host + ":" + port + path;
+        }
+
+        public void Stop()
+        {
+            StopTransport();
+            _events.Clear();
+        }
+
+        private void StopTransport()
+        {
+            var socketId = _socketId;
+            _socketId = 0;
+            _connecting = false;
+            _connected = false;
+            if (socketId == 0) return;
+
+            Instances.Remove(socketId);
+            try { NetSyncWebSocketClose(socketId); } catch { }
+        }
 
         public void SendToClient(int connectionId, byte[] payload) { }
 
-        public void SendToServer(byte[] payload) { }
+        public void SendToServer(byte[] payload)
+        {
+            if (_socketId == 0 || !_connected || payload == null) return;
+            if (NetSyncWebSocketSend(_socketId, payload, payload.Length) != 0)
+            {
+                NetLog.Warning("WebGL WebSocket 发送失败：连接已关闭");
+                HandleRemoteClose(_socketId, 1006);
+            }
+        }
 
-        public void Poll() { }
+        public void Poll()
+        {
+            while (_events.Count > 0)
+            {
+                var action = _events.Dequeue();
+                try
+                {
+                    action();
+                }
+                catch (Exception e)
+                {
+                    NetLog.Error("WebGL WebSocket 事件回调异常: " + e.Message);
+                }
+            }
+        }
+
+        private static void EnsureInitialized()
+        {
+            if (_initialized) return;
+            NetSyncWebSocketInit(OnOpen, OnMessage, OnClose);
+            _initialized = true;
+        }
+
+        [MonoPInvokeCallback(typeof(OpenCallback))]
+        private static void OnOpen(int socketId)
+        {
+            if (!Instances.TryGetValue(socketId, out var transport)) return;
+            transport._events.Enqueue(() =>
+            {
+                if (transport._socketId != socketId) return;
+                transport._connecting = false;
+                transport._connected = true;
+                transport.ClientConnected?.Invoke(0);
+            });
+        }
+
+        [MonoPInvokeCallback(typeof(MessageCallback))]
+        private static void OnMessage(int socketId, IntPtr data, int length)
+        {
+            if (!Instances.TryGetValue(socketId, out var transport)) return;
+            if (length < 0)
+            {
+                // 浏览器只应收到二进制消息；文本消息视为协议错误
+                transport._events.Enqueue(() =>
+                {
+                    NetLog.Warning("WebGL WebSocket 收到文本消息，仅支持二进制");
+                    transport.HandleRemoteClose(socketId, 1003);
+                });
+                return;
+            }
+
+            if (length == 0) return;
+            var payload = new byte[length];
+            Marshal.Copy(data, payload, 0, length);
+            transport._events.Enqueue(() =>
+            {
+                if (transport._socketId != socketId || !transport._connected) return;
+                transport.DataReceived?.Invoke(0, payload);
+            });
+        }
+
+        [MonoPInvokeCallback(typeof(CloseCallback))]
+        private static void OnClose(int socketId, int code)
+        {
+            if (!Instances.TryGetValue(socketId, out var transport)) return;
+            transport._events.Enqueue(() => transport.HandleRemoteClose(socketId, code));
+        }
+
+        private void HandleRemoteClose(int socketId, int code)
+        {
+            if (_socketId != socketId) return;
+            var wasConnected = _connected;
+            var wasConnecting = _connecting;
+            StopTransport();
+            if (wasConnected)
+            {
+                ClientDisconnected?.Invoke(0);
+            }
+            else if (wasConnecting)
+            {
+                NetLog.Error($"WebGL WebSocket 连接失败（关闭码 {code}）");
+            }
+        }
     }
 #endif
 }

@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 
 namespace NetSync
 {
@@ -14,10 +15,20 @@ namespace NetSync
     /// </summary>
     public sealed class TcpNetTransport : INetTransport
     {
+        private const int MaxMessageBytes = 8 * 1024 * 1024;
+
+        /// <summary>客户端握手令牌（非空时作为首帧发送给服务端）。</summary>
+        public string Token { get; set; } = string.Empty;
+
+        /// <summary>服务端握手校验（可选）：首帧为令牌文本，返回非空字符串则拒绝并断开。</summary>
+        public Func<string, string?>? HandshakeTokenValidator { get; set; }
+
         private sealed class FrameBuffer
         {
             private byte[] _buffer = new byte[4096];
             private int _length;
+
+            public bool ProtocolError { get; private set; }
 
             public void Append(byte[] data, int count)
             {
@@ -36,9 +47,15 @@ namespace NetSync
             public bool TryRead(out byte[] payload)
             {
                 payload = Array.Empty<byte>();
+                if (ProtocolError) return false;
                 if (_length < 4) return false;
                 var size = _buffer[0] | (_buffer[1] << 8) | (_buffer[2] << 16) | (_buffer[3] << 24);
-                if (size < 0 || _length < 4 + size) return false;
+                if (size < 0 || size > MaxMessageBytes)
+                {
+                    ProtocolError = true;
+                    return false;
+                }
+                if (_length < 4 + size) return false;
                 payload = new byte[size];
                 if (size > 0) Buffer.BlockCopy(_buffer, 4, payload, 0, size);
                 var consumed = 4 + size;
@@ -56,6 +73,7 @@ namespace NetSync
             public NetworkStream Stream = null!;
             public readonly FrameBuffer Buffer = new FrameBuffer();
             public readonly byte[] ReadBuffer = new byte[8192];
+            public bool HandshakeDone;
         }
 
         private TcpListener? _listener;
@@ -107,6 +125,12 @@ namespace NetSync
 
             _client = client;
             _clientStream = client.GetStream();
+
+            if (!string.IsNullOrEmpty(Token))
+            {
+                // 首帧发送握手令牌（TCP 没有 WebSocket 那样的握手路径，用一帧承载）
+                WriteFrame(_clientStream, Encoding.UTF8.GetBytes(Token), 0);
+            }
         }
 
         public void Stop()
@@ -143,7 +167,7 @@ namespace NetSync
 
         public void SendToClient(int connectionId, byte[] payload)
         {
-            if (!_connections.TryGetValue(connectionId, out var conn)) return;
+            if (!_connections.TryGetValue(connectionId, out var conn) || !conn.HandshakeDone) return;
             WriteFrame(conn.Stream, payload, connectionId);
         }
 
@@ -201,9 +225,13 @@ namespace NetSync
                     Id = _nextConnectionId++,
                     Client = client,
                     Stream = client.GetStream(),
+                    HandshakeDone = HandshakeTokenValidator == null,
                 };
                 _connections[conn.Id] = conn;
-                ClientConnected?.Invoke(conn.Id);
+                if (conn.HandshakeDone)
+                {
+                    ClientConnected?.Invoke(conn.Id);
+                }
             }
 
             _disconnectBuffer.Clear();
@@ -225,7 +253,42 @@ namespace NetSync
                         conn.Buffer.Append(conn.ReadBuffer, read);
                         while (conn.Buffer.TryRead(out var payload))
                         {
+                            if (!conn.HandshakeDone)
+                            {
+                                // 首帧是握手令牌
+                                var token = Encoding.UTF8.GetString(payload);
+                                string? rejectReason;
+                                try
+                                {
+                                    rejectReason = HandshakeTokenValidator?.Invoke(token);
+                                }
+                                catch (Exception e)
+                                {
+                                    rejectReason = "validator error: " + e.Message;
+                                }
+
+                                if (!string.IsNullOrEmpty(rejectReason))
+                                {
+                                    NetLog.Warning($"TCP 握手被拒绝 conn={conn.Id}: {rejectReason}");
+                                    _disconnectBuffer.Add(conn.Id);
+                                    break;
+                                }
+
+                                conn.HandshakeDone = true;
+                                ClientConnected?.Invoke(conn.Id);
+                                if (!_connections.ContainsKey(conn.Id)) break;
+                                continue;
+                            }
+
                             DataReceived?.Invoke(conn.Id, payload);
+                            if (!_connections.ContainsKey(conn.Id)) break;
+                        }
+
+                        if (conn.Buffer.ProtocolError)
+                        {
+                            NetLog.Warning($"TCP 帧长度非法 conn={conn.Id}，断开连接");
+                            _disconnectBuffer.Add(conn.Id);
+                            break;
                         }
                     }
 
@@ -269,6 +332,14 @@ namespace NetSync
                     {
                         DataReceived?.Invoke(0, payload);
                     }
+
+                    if (_clientBuffer.ProtocolError)
+                    {
+                        NetLog.Warning("TCP 客户端收到非法帧长度，断开连接");
+                        StopClient();
+                        ClientDisconnected?.Invoke(0);
+                        return;
+                    }
                 }
 
                 if (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0)
@@ -288,6 +359,10 @@ namespace NetSync
     /// <summary>WebGL 无法使用裸 TCP Socket；联机请使用 Fantasy WebSocket 房间通道适配器。</summary>
     public sealed class TcpNetTransport : INetTransport
     {
+        public string Token { get; set; } = string.Empty;
+
+        public Func<string, string?>? HandshakeTokenValidator { get; set; }
+
         public event Action<int>? ClientConnected;
         public event Action<int>? ClientDisconnected;
         public event Action<int, byte[]>? DataReceived;

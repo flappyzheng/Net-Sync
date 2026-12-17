@@ -6,7 +6,7 @@ using UnityEngine;
 namespace NetSync
 {
     /// <summary>
-    /// 网络管理器（对应 Mirror NetworkManager，但基于自己的 <see cref="NetWorld"/> + <see cref="TcpNetTransport"/>）。
+    /// 网络管理器（对应 Mirror NetworkManager，但基于自己的 <see cref="NetWorld"/> + 内置传输）。
     /// 挂在场景对象上，由 BattleNetworkModeManager 按 BattleNetworkSetting 调用 StartHost / StartClient / StartServer。
     /// Update 驱动 NetWorld.Tick（收包 + 20Hz SyncVar 差异下发）。
     /// </summary>
@@ -25,6 +25,12 @@ namespace NetSync
 
         /// <summary>服务端 WebSocket 握手校验（路径 + 查询串 → null 放行 / 非空拒绝原因），可选。</summary>
         public Func<string, string?>? PathValidator { get; set; }
+
+        /// <summary>客户端握手令牌（Tcp / Kcp 作为首个握手帧发送；WebSocket 用 WebSocketPath 查询串），可选。</summary>
+        public string Token { get; set; } = string.Empty;
+
+        /// <summary>服务端 Tcp / Kcp 握手令牌校验（令牌 → null 放行 / 非空拒绝原因），可选。</summary>
+        public Func<string, string?>? TokenValidator { get; set; }
 
         private sealed class DynamicSpawn
         {
@@ -73,12 +79,27 @@ namespace NetSync
 
         private INetTransport CreateTransport()
         {
-            if (_transportKind != NetTransportKind.WebSocket) return new TcpNetTransport();
-            return new WebSocketNetTransport
+            switch (_transportKind)
             {
-                Path = string.IsNullOrEmpty(_webSocketPath) ? "/" : _webSocketPath,
-                HandshakePathValidator = PathValidator,
-            };
+                case NetTransportKind.Kcp:
+                    return new KcpNetTransport
+                    {
+                        Token = Token ?? string.Empty,
+                        HandshakeTokenValidator = TokenValidator,
+                    };
+                case NetTransportKind.Tcp:
+                    return new TcpNetTransport
+                    {
+                        Token = Token ?? string.Empty,
+                        HandshakeTokenValidator = TokenValidator,
+                    };
+                default:
+                    return new WebSocketNetTransport
+                    {
+                        Path = string.IsNullOrEmpty(_webSocketPath) ? "/" : _webSocketPath,
+                        HandshakePathValidator = PathValidator,
+                    };
+            }
         }
 
         /// <summary>注册动态对象预制体（prefabKey 对应 NetworkIdentity.PrefabKey）。</summary>

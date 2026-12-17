@@ -12,7 +12,7 @@ Mirror 风格开发体验：
 - `NetList<T>`：替代 `SyncList<T>`；
 - `NetworkBehaviour` / `NetworkIdentity` / `NetworkManager`：场景对象 + 动态 Spawn/Despawn；
 - 四种运行模式：`Local`（纯单机，无端口）/ `Host` / `ClientOnly` / `ServerOnly`（headless 专用服）；
-- 内置传输：`WebSocketNetTransport`（RFC 6455，默认）与 `TcpNetTransport`，可实现 `INetTransport` 接任意传输；
+- 内置传输：`WebSocketNetTransport`（RFC 6455，默认；含 WebGL 浏览器桥接）、`TcpNetTransport`（含握手令牌）、`KcpNetTransport`（可靠 UDP，借鉴 Fantasy 的 KCP 协议与参数），可实现 `INetTransport` 接任意传输；
 - Roslyn 源生成器：partial 类零反射快速路径（字段读写/hook/RPC 参数编解码/调用直接生成），非 partial 自动回退反射；
 - 稳态零分配：同步无变化 tick 不产生 GC（2000 次 server+client tick 分配 0 字节，见 `NetSyncVerify`）。
 
@@ -109,7 +109,7 @@ public sealed partial class PlayerNet : NetworkBehaviour
 
 ```csharp
 var manager = NetworkManager.Singleton; // 或 GetComponent<NetworkManager>()
-manager.TransportKind = NetTransportKind.WebSocket; // 默认 WebSocket；可切 Tcp
+manager.TransportKind = NetTransportKind.WebSocket; // 默认 WebSocket；可切 Tcp / Kcp
 manager.Port = 28800;
 manager.Address = "127.0.0.1";
 
@@ -135,29 +135,41 @@ manager.StartServer();  // headless 专用服务器
 
 | 传输 | 说明 |
 | --- | --- |
-| `WebSocketNetTransport`（默认） | RFC 6455 握手 + 二进制帧，客户端/服务端同一实现，主线程 Poll 驱动；支持 7/16/64 位帧长、分片、Ping/Pong/Close；wss:// 建议由 Nginx/LB 终止 TLS；WebGL 需改用 Fantasy 等房间通道适配器实现 `INetTransport` |
-| `TcpNetTransport` | 4 字节小端长度前缀裸 TCP，本地/内网直连 |
+| `WebSocketNetTransport`（默认） | RFC 6455 握手 + 二进制帧，客户端/服务端同一实现，主线程 Poll 驱动；支持 7/16/64 位帧长、分片、Ping/Pong/Close，单消息上限 8MB；wss:// 建议由 Nginx/LB 终止 TLS。**WebGL 下自动切到浏览器 WebSocket 桥接**（仅客户端，`Runtime/Plugins/WebGL/NetSyncWebSocket.jslib`），可直连原生服务端 / Fantasy Gate |
+| `TcpNetTransport` | 4 字节小端长度前缀裸 TCP，本地/内网直连；8MB 帧长保护；可选握手令牌（`Token` / `HandshakeTokenValidator`，首帧发送） |
+| `KcpNetTransport` | 可靠 UDP（KCP），延迟低于 TCP/WebSocket，适合实时对战；协议与参数对齐 Fantasy：包头 `[1B KcpHeader][4B ChannelId LE]`、Request/WaitConfirm/Confirm/RepeatChannelId/ReceiveData/Disconnect 握手、MTU 470、nodelay(1,5,2,1)、sndwnd 8192 / rcvwnd 65535、minrto 30ms；大消息自动分片重组，单消息上限 8MB；可选握手令牌（`Token` / `HandshakeTokenValidator`）；WebGL 不支持（UDP） |
 | 自定义 | 实现 `INetTransport`（`StartServer/StartClient/Stop/SendToClient/SendToServer/Poll` + 三个事件）即可 |
 
-所有传输都走主线程 `Poll()`，帧收发同步完成；`NetWorld.Tick()` 由 `NetworkManager.Update` 驱动（`Time.unscaledDeltaTime`）。
+所有传输都走主线程 `Poll()`，帧收发同步完成；`NetWorld.Tick()` 由 `NetworkManager.Update` 驱动（`Time.unscaledDeltaTime`）。`NetTransportKind`：`Tcp = 0`、`WebSocket = 1`、`Kcp = 2`（Unity `manager.TransportKind = NetTransportKind.Kcp`；服务端与客户端需同时用同一种传输，KCP 用同一端口号但走 UDP）。
+
+> 传输层设计取各家所长：Mirror 风格的 `INetTransport` + `[SyncVar]/[Command]/[ClientRpc]` 开发体验；Fantasy 的 KCP 协议/参数、WebGL 浏览器 WebSocket 桥接、帧长上限与协议错误断连保护。
 
 ### 握手校验（票据 / 令牌）
 
-专用服或网关可以在 WebSocket 握手阶段拦截未授权连接：
+专用服或网关可以在握手阶段拦截未授权连接：
 
 ```csharp
-var transport = new WebSocketNetTransport
+// WebSocket：校验请求目标（路径 + 查询串），返回 null 放行 / 非空字符串回 HTTP 401 并断开
+var ws = new WebSocketNetTransport
 {
-    // target 是请求目标（路径 + 查询串），如 "/?ticket=abc"
     HandshakePathValidator = target => target.Contains("ticket=ok") ? null : "bad ticket",
 };
-world.StartServer(transport, port);
+world.StartServer(ws, port);
+// 客户端：transport.Path = "/?ticket=ok"（Unity：manager.WebSocketPath = "/?ticket=ok"）
 
-// Unity 侧等价写法：
-manager.PathValidator = target => ...; // 返回 null 放行，返回非空字符串回 HTTP 401 并断开
+// KCP / TCP：校验客户端带来的 Token（KCP 在 RequestConnection 里，TCP 在首帧里），守卫返回 null 放行 / 非空拒绝
+var kcp = new KcpNetTransport
+{
+    HandshakeTokenValidator = token => token == "ok" ? null : "bad ticket",
+};
+world.StartServer(kcp, port);
+// 客户端：transport.Token = "ok"
+
+// Unity 侧统一写法：
+manager.PathValidator = target => ...;   // WebSocket
+manager.TokenValidator = token => ...;   // Kcp / Tcp（拒绝原因会打日志，WebSocket 回 401，KCP 回 Disconnect，TCP 断开）
+manager.WebSocketPath = "/?ticket=ok";   // 或 manager.Token = "ok"
 ```
-
-客户端只需把 `/` 换成带查询串的路径：`transport.Path = "/?ticket=ok"`（Unity：`manager.WebSocketPath = "/?ticket=ok"`）。
 
 ## 源生成器
 
@@ -185,9 +197,12 @@ NetSync/
   package.json
   Runtime/
     NetSync.Runtime.asmdef (assembly name: NetSync)
-    Core/                 纯 C#：NetWorld / NetObject / 序列化 / Tcp / WebSocket / 源生成接口
+    Core/                 纯 C#：NetWorld / NetObject / 序列化 / Tcp / WebSocket / Kcp / 源生成接口
+    Core/Kcp/             KCP C# 移植（源自 Fantasy / skywind3000 kcp，见 THIRD_PARTY_NOTICES.md）
+    Plugins/WebGL/        浏览器 WebSocket 桥接（NetSyncWebSocket.jslib）
     Unity/                NetworkManager / NetworkIdentity / NetworkBehaviour
     link.xml              IL2CPP 保留
+  THIRD_PARTY_NOTICES.md  第三方开源声明（Fantasy-Next / KCP）
   Analyzer/
     NetSync.SourceGenerator.dll (+ .meta RoslynAnalyzer)
   SourceGenerator~/       生成器源码与 csproj（~ 目录 Unity 忽略）
@@ -201,8 +216,8 @@ NetSync/
 ```bash
 cd RollsRoyceClient/Tools/NetSyncVerify
 dotnet run -c Release
-# NetSync verify: 69 passed, 0 failed
+# NetSync verify: 83 passed, 0 failed
 #[perf] steady state 2000 ticks (server+client) allocated=0 bytes
 ```
 
-覆盖内容：序列化往返、Local 单机、Server+Client 回环（SyncVar/hook/Command/ClientRpc/TargetRpc）、动态 Spawn/Despawn、`[Server]`/`[Client]` 守卫与 `requiresAuthority`、真实 TCP、真实 WebSocket（含 >64KB 大帧）、源生成器快速路径、稳态零分配。
+覆盖内容：序列化往返、Local 单机、Server+Client 回环（SyncVar/hook/Command/ClientRpc/TargetRpc）、动态 Spawn/Despawn、`[Server]`/`[Client]` 守卫与 `requiresAuthority`、真实 TCP（含握手令牌）、真实 WebSocket（含 >64KB 大帧、路径票据校验）、真实 KCP（握手、SyncVar/Command/RPC、>MTU 分片大消息、令牌校验）、源生成器快速路径、稳态零分配。

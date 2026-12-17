@@ -36,7 +36,7 @@
 var manager = GetComponent<NetSync.NetworkManager>(); // 或 NetworkManager.Singleton
 manager.Address = "127.0.0.1";
 manager.Port = 28800;
-manager.TransportKind = NetTransportKind.WebSocket; // 默认；可切 Tcp
+manager.TransportKind = NetTransportKind.WebSocket; // 默认；可切 Tcp / Kcp
 manager.StartLocal();   // 单机：服务器 + 本地客户端同实例，不占端口
 // manager.StartHost();   // 房主：本地 Host + 监听，可接远端
 // manager.StartClient(); // 客户端：连 Address:Port
@@ -74,14 +74,15 @@ world.DespawnObject(obj); // 客户端 PrefabDespawnHandler 自动 Destroy
 ## 4. 传输与平台
 
 - 默认 `NetTransportKind.WebSocket`（`WebSocketNetTransport`）：RFC 6455、`ws://`，适合走 Nginx / LB 反代；`wss://` 由网关终止 TLS。
-- `TcpNetTransport`：4 字节小端长度前缀，内网/本机直连。
-- 两者都是**主线程 `Poll()`**（`NetworkManager.Update` 里驱动），无后台线程，事件在 Unity 主线程派发，可以直接操作 GameObject / UI。
-- **WebGL**：不能开裸 Socket，两个内置传输都抛 `NotSupportedException`。需要实现 `INetTransport` 适配器（例如走 Fantasy 房间通道或浏览器 WebSocket），然后在 `NetworkManager` 外自己持有 `NetWorld` 调用同一套 `StartClient/StartServer` 逻辑。
+- `TcpNetTransport`：4 字节小端长度前缀，内网/本机直连；单帧上限 8MB；可选 `Token` / `TokenValidator` 握手令牌。
+- `KcpNetTransport`：可靠 UDP，延迟最低，适合实时对战；参数对齐 Fantasy（MTU 470、nodelay 1/5/2/1、窗口 8192/65535、minrto 30ms），大消息自动分片；可选 `Token` / `TokenValidator` 握手令牌；同一端口号走 UDP，两端需同时切换。
+- 三者都是**主线程 `Poll()`**（`NetworkManager.Update` 里驱动），无后台线程，事件在 Unity 主线程派发，可以直接操作 GameObject / UI。
+- **WebGL**：`WebSocketNetTransport` 自动使用浏览器 WebSocket 桥接（`Runtime/Plugins/WebGL/NetSyncWebSocket.jslib`，仅客户端），可直连原生 WebSocket 服务端 / Fantasy Gate；`ws://` 仅在 http 页面可用，https 页面必须 `wss://`（`manager.WebSocketPath = "wss://host/ws?ticket=..."`）。`TcpNetTransport` / `KcpNetTransport` 在 WebGL 下抛 `NotSupportedException`（不能开裸 Socket / UDP）。
 - **IL2CPP**：包内 `Runtime/link.xml` 已保留 `NetSync` 程序集。业务类都写成 `partial`（生成代码直调字段/RPC）最稳；非 partial 走反射的类所在程序集要在自己的 `link.xml` 保留（如 `<assembly fullname="Your.Game" preserve="all" />`）。
 
 ## 5. 握手校验（专用服 + 票据直连）
 
-服务端在 WebSocket 握手阶段拦下无票/假票连接：
+服务端在握手阶段拦下无票/假票连接（WebSocket 用 `PathValidator`；KCP / TCP 用 `TokenValidator`）：
 
 ```csharp
 // 专用服（ServerOnly）
@@ -91,6 +92,11 @@ manager.PathValidator = target =>
     var ticket = ExtractQuery(target, "ticket");
     return ValidateTicket(ticket) ? null : "invalid ticket";
 };
+manager.TokenValidator = token =>
+{
+    // KCP 在 RequestConnection 里、TCP 在首帧里带来 token；返回 null 放行，非空则拒绝（KCP 回 Disconnect 带原因，TCP 断开）
+    return ValidateTicket(token) ? null : "invalid ticket";
+};
 manager.StartServer();
 ```
 
@@ -99,7 +105,9 @@ manager.StartServer();
 ```csharp
 manager.Address = host;
 manager.Port = port;
-manager.WebSocketPath = "/?ticket=" + ticket; // 查询串直接拼在路径上；ticket 只用 base64url/点号时无需转义
+manager.TransportKind = Transport; // WebSocket / Tcp / Kcp，两端一致
+manager.WebSocketPath = "/?ticket=" + ticket; // WebSocket：查询串直接拼在路径上；ticket 只用 base64url/点号时无需转义
+manager.Token = ticket;                       // Tcp / Kcp：握手令牌
 manager.StartClient();
 ```
 
@@ -107,7 +115,7 @@ manager.StartClient();
 
 1. 大厅 1001 给自己的战斗服分配一个已注册的 room（ip:port），用 HMAC 签发包含 `roomId|openId|battleId|seed|gameMode|subMode|lineups` 的票据；
 2. 客户端 `StartClient` 带 `?ticket=` 直连战斗服；
-3. 战斗服 `PathValidator` 本地验签（与大厅共用 `RR_AUTH_SECRET` / `auth.local.json`），通过后把开局数据写进业务静态上下文（例如 `BattleMatchContext`），首个合法票据绑定对局；验签失败回 401，客户端 `IsClientReady` 永远为 false；
+3. 战斗服 `PathValidator` / `TokenValidator` 本地验签（与大厅共用 `RR_AUTH_SECRET` / `auth.local.json`），通过后把开局数据写进业务静态上下文（例如 `BattleMatchContext`），首个合法票据绑定对局；验签失败回 401 / Disconnect，客户端 `IsClientReady` 永远为 false；
 4. 战斗服结算由服务端上报大厅（不要信任客户端上报），大厅按 `battleId` 幂等结算。
 
 ## 6. 与单机共用一套代码

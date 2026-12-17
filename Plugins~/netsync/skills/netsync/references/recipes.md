@@ -116,11 +116,11 @@ public sealed class MyTransport : INetTransport
 }
 ```
 
-Unity 侧把 `NetworkManager.CreateTransport()` 换掉，或在纯 .NET 里 `world.StartServer(myTransport, port)`。WebGL 必须走这种适配器（内置传输在 WebGL 下抛 `NotSupportedException`）。
+Unity 侧把 `NetworkManager.CreateTransport()` 换掉，或在纯 .NET 里 `world.StartServer(myTransport, port)`。内置 WebSocket 已支持 WebGL（见 `NetSyncWebSocket.jslib`）；`TcpNetTransport` / `KcpNetTransport` 在 WebGL 下抛 `NotSupportedException`，WebGL 需要其它通道（如 Fantasy 房间消息）时再实现适配器。
 
 ## 8. 不进 Unity 先测业务逻辑（推荐）
 
-纯 .NET 控制台 / xUnit 里用两个 `NetWorld` + 内存回环传输（或 `StartLocal()`）跑完整流程，改逻辑秒级验证。模板看 `RollsRoyceClient/Tools/NetSyncVerify/Program.cs`（`LoopbackNet`、Server+Client 回环、Spawn、守卫、TCP/WebSocket、零分配断言）。
+纯 .NET 控制台 / xUnit 里用两个 `NetWorld` + 内存回环传输（或 `StartLocal()`）跑完整流程，改逻辑秒级验证。模板看 `RollsRoyceClient/Tools/NetSyncVerify/Program.cs`（`LoopbackNet`、Server+Client 回环、Spawn、守卫、TCP/WebSocket/KCP、零分配断言）。
 
 ```csharp
 // Local：一个 world 同时是 server+client，最像单机

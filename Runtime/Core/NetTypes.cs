@@ -9,6 +9,7 @@ namespace NetSync
     {
         Tcp = 0,
         WebSocket = 1,
+        Kcp = 2,
     }
 
     public enum NetWorldMode
