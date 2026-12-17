@@ -97,8 +97,15 @@ namespace NetSync
         public event Action<int>? ClientDisconnected;
         public event Action<int, byte[]>? DataReceived;
 
-        /// <summary>客户端握手路径，默认 "/"。</summary>
+        /// <summary>客户端握手路径，默认 "/"（可带查询串，如 "/?ticket=..."）。</summary>
         public string Path { get; set; } = "/";
+
+        /// <summary>
+        /// 服务端握手路径校验（可选）：参数是请求行里的请求目标（路径 + 查询串，如 "/?ticket=..."）。
+        /// 返回 null/空串放行；返回非空字符串则回 401 并拒绝连接，字符串作为拒绝原因。
+        /// 用于专用服 / 网关在 WebSocket 握手阶段校验票据或令牌。
+        /// </summary>
+        public Func<string, string?>? HandshakePathValidator { get; set; }
 
         public bool IsServerActive => _listener != null;
 
@@ -528,6 +535,50 @@ namespace NetSync
                 try { conn.Stream.Write(bad, 0, bad.Length); } catch { }
                 _disconnects.Add(conn.Id);
                 return true;
+            }
+
+            var validator = HandshakePathValidator;
+            if (validator != null)
+            {
+                var requestTarget = "/";
+                var lineEnd = headerText.IndexOf("\r\n", StringComparison.Ordinal);
+                var firstLine = lineEnd > 0 ? headerText.Substring(0, lineEnd) : headerText;
+                var firstParts = firstLine.Split(' ');
+                if (firstParts.Length >= 2 && firstParts[0].StartsWith("GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    requestTarget = firstParts[1];
+                }
+
+                string? rejectReason;
+                try
+                {
+                    rejectReason = validator(requestTarget);
+                }
+                catch (Exception e)
+                {
+                    rejectReason = "validator error: " + e.Message;
+                }
+
+                if (!string.IsNullOrEmpty(rejectReason))
+                {
+                    var rejectBody = Encoding.UTF8.GetBytes(rejectReason);
+                    var rejectHeader = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                        "Content-Length: " + rejectBody.Length + "\r\n\r\n");
+                    try
+                    {
+                        conn.Stream.Write(rejectHeader, 0, rejectHeader.Length);
+                        conn.Stream.Write(rejectBody, 0, rejectBody.Length);
+                    }
+                    catch
+                    {
+                        // 客户端已断开，按拒绝处理即可
+                    }
+
+                    NetLog.Warning($"WebSocket 握手被拒绝 conn={conn.Id} target={requestTarget}: {rejectReason}");
+                    _disconnects.Add(conn.Id);
+                    return true;
+                }
             }
 
             var accept = ComputeAccept(key!);

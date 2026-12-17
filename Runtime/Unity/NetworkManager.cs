@@ -23,6 +23,9 @@ namespace NetSync
 
         [SerializeField] private string _webSocketPath = "/";
 
+        /// <summary>服务端 WebSocket 握手校验（路径 + 查询串 → null 放行 / 非空拒绝原因），可选。</summary>
+        public Func<string, string?>? PathValidator { get; set; }
+
         private sealed class DynamicSpawn
         {
             public GameObject GameObject = null!;
@@ -71,7 +74,11 @@ namespace NetSync
         private INetTransport CreateTransport()
         {
             if (_transportKind != NetTransportKind.WebSocket) return new TcpNetTransport();
-            return new WebSocketNetTransport { Path = string.IsNullOrEmpty(_webSocketPath) ? "/" : _webSocketPath };
+            return new WebSocketNetTransport
+            {
+                Path = string.IsNullOrEmpty(_webSocketPath) ? "/" : _webSocketPath,
+                HandshakePathValidator = PathValidator,
+            };
         }
 
         /// <summary>注册动态对象预制体（prefabKey 对应 NetworkIdentity.PrefabKey）。</summary>

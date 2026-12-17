@@ -139,6 +139,24 @@ manager.StartServer();  // headless 专用服务器
 
 所有传输都走主线程 `Poll()`，帧收发同步完成；`NetWorld.Tick()` 由 `NetworkManager.Update` 驱动（`Time.unscaledDeltaTime`）。
 
+### 握手校验（票据 / 令牌）
+
+专用服或网关可以在 WebSocket 握手阶段拦截未授权连接：
+
+```csharp
+var transport = new WebSocketNetTransport
+{
+    // target 是请求目标（路径 + 查询串），如 "/?ticket=abc"
+    HandshakePathValidator = target => target.Contains("ticket=ok") ? null : "bad ticket",
+};
+world.StartServer(transport, port);
+
+// Unity 侧等价写法：
+manager.PathValidator = target => ...; // 返回 null 放行，返回非空字符串回 HTTP 401 并断开
+```
+
+客户端只需把 `/` 换成带查询串的路径：`transport.Path = "/?ticket=ok"`（Unity：`manager.WebSocketPath = "/?ticket=ok"`）。
+
 ## 源生成器
 
 - 源码位于 `SourceGenerator~/`，编译产物 `Analyzer/NetSync.SourceGenerator.dll`（netstandard2.0，Roslyn 4.3.0，兼容 Unity 2022.3 编译器）。
