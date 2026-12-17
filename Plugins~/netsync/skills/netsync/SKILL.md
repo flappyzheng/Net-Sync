@@ -31,7 +31,7 @@ NetSync 是一个 Mirror 风格、但**没有 IL 织入（weaver）**的联机�
 ```
 
 - 本地开发：`"file:../相对路径/NetSync"`（相对 `Packages/` 目录；改了本地代码立即生效，但 UPM 不会提示更新，需手动点刷新/Resolve）
-- 锁定版本：`"https://github.com/flappyzheng/Net-Sync.git#v1.0.2"`（或 commit hash）
+- 锁定版本：`"https://github.com/flappyzheng/Net-Sync.git#v1.0.3"`（或 commit hash）
 
 或把整个 `NetSync` 文件夹拷到 `Packages/com.netsync.framework`（**保留全部 `.meta`**，尤其 `Analyzer/NetSync.SourceGenerator.dll.meta`，它带 `RoslynAnalyzer` 标签）。
 

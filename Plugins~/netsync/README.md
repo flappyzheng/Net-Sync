@@ -55,6 +55,6 @@ git sparse-checkout set "Plugins~/netsync/skills"
 
 ## 本仓库里的 NetSync 本体
 
-- 包名 `com.netsync.framework`，命名空间 `NetSync`，UPM 安装：`https://github.com/flappyzheng/Net-Sync.git`（可跟 `#v1.0.2` 锁版本）；
+- 包名 `com.netsync.framework`，命名空间 `NetSync`，UPM 安装：`https://github.com/flappyzheng/Net-Sync.git`（可跟 `#v1.0.3` 锁版本）；
 - 纯 .NET 服务端引用 `Server~/NetSync.Core.csproj`；
 - 使用文档见仓库根目录 `README.md`。

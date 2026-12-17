@@ -11,8 +11,13 @@
 ```
 
 - 本地路径相对 `Packages/` 目录（例如工作区里 `RollsRoyceClient/RollsRoyce/Packages` → `file:../../../NetSync`）；
-- 分发/复用换成 `"https://github.com/flappyzheng/Net-Sync.git"`（可跟 `#v1.0.1` 或 commit）；
+- 分发/复用换成 `"https://github.com/flappyzheng/Net-Sync.git"`（可跟 `#v1.0.3` 或 commit）；
 - 或直接拷到 `Packages/com.netsync.framework`（**保留 `.meta`，尤其 `Analyzer/NetSync.SourceGenerator.dll.meta`**）。
+
+**git 来源更新注意**：UPM 会把首次解析到的 commit 写进 `Packages/packages-lock.json`（`hash`）并缓存到 `Library/PackageCache`，仓库远端有新提交时**不会自动拉取**。要更新到最新版：
+1. 在 Package Manager 里点该包的 Update（或移除后重新 Add）；
+2. 或删掉 `packages-lock.json` 里 `com.netsync.framework` 那一段 + 删除 `Library/PackageCache/com.netsync.framework*`，再重新打开工程 Resolve；
+3. 或在 URL 后锁定到新 tag/commit（如 `#v1.0.3`）强制变更解析结果。
 
 **Local 包的「更新」注意**：UPM 对 `file:` 本地包不会显示 Update 提示，改了 `package.json`/源码后在 Package Manager 点刷新（或在 Unity 里触发 Resolve Packages）才会刷新版本号；git 来源的包才会按 commit 显示 Update。
 
