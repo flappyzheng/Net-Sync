@@ -20,6 +20,8 @@ Mirror 风格开发体验：
 
 要求 Unity 2021.3+（C# 9）。包内已包含编译好的源生成器 `Analyzer/NetSync.SourceGenerator.dll`（`RoslynAnalyzer` 标签），**无需额外安装依赖**。
 
+> **使用 AI 助手开发？** 可以把 `Plugins~/netsync/README.md` 里的一句话发给任意 Agent（Claude Code / Codex / Cursor / Copilot 等）自动安装 NetSync skill，随后直接用自然语言让它接入、开发、排错。
+
 ### 方式一：直接拷进工程（最简单）
 
 把整个 `NetSync` 文件夹复制为 `<你的 Unity 工程>/Packages/com.netsync.framework`（保留 `.meta` 文件，尤其是 `Analyzer/NetSync.SourceGenerator.dll.meta`）。Unity 打开工程自动加载。
