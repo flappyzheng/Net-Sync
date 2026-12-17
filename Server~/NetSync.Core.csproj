@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    纯 .NET 服务端 / 控制台复用的 Core 工程（不含 UnityEngine 依赖）。
+    Unity 客户端由 Runtime/NetSync.Runtime.asmdef 编译同一份 Runtime/Core 源码。
+    用法：服务端项目 <ProjectReference Include=".../NetSync/Server~/NetSync.Core.csproj" />
+    也可以把 Runtime/Core 目录源码直接链接进现有服务端工程。
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>NetSync.Core</AssemblyName>
+    <RootNamespace>NetSync</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Runtime/Core/**/*.cs" LinkBase="Core" />
+  </ItemGroup>
+</Project>

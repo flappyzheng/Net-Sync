@@ -1,0 +1,28 @@
+{
+  "name": "com.netsync.framework",
+  "version": "1.0.0",
+  "displayName": "NetSync",
+  "description": "Attribute-driven network synchronization framework for Unity: [SyncVar] / [Command] / [ClientRpc] / [TargetRpc] / [Server] / [Client], works in single-player (Local), Host, Server and Client modes, with WebSocket/TCP transports and a Roslyn source generator (reflection fallback). Pure C# core can be reused on a .NET server.",
+  "unity": "2021.3",
+  "keywords": [
+    "network",
+    "sync",
+    "syncvar",
+    "rpc",
+    "command",
+    "clientrpc",
+    "targetrpc",
+    "multiplayer",
+    "websocket"
+  ],
+  "author": {
+    "name": "NetSync"
+  },
+  "samples": [
+    {
+      "displayName": "Basic Sync",
+      "description": "Partial NetworkBehaviour with SyncVar/hook, Command, ClientRpc, TargetRpc and NetList",
+      "path": "Samples~/Basic"
+    }
+  ]
+}

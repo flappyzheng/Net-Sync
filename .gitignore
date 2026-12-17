@@ -1,0 +1,6 @@
+SourceGenerator~/bin/
+SourceGenerator~/obj/
+SourceGenerator~/gen*/
+Server~/bin/
+Server~/obj/
+*.user

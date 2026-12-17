@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<linker>
+  <!-- 未生成/回退反射的类通过反射访问 [SyncVar] 字段、hook 与 RPC 方法，IL2CPP 下需保留 -->
+  <assembly fullname="NetSync" preserve="all" />
+</linker>
