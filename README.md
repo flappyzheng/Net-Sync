@@ -38,11 +38,25 @@ Mirror 风格开发体验：
 
 ### 方式三：git / UPM
 
-把本包放到你的 git 仓库后，在 Unity Package Manager 选择 `Add package from git URL`，或 manifest 写 `"com.netsync.framework": "https://.../NetSync.git"`。
+在 Unity Package Manager 选择 `Add package from git URL`，填：
+
+```
+https://github.com/flappyzheng/Net-Sync.git
+```
+
+或在 `manifest.json` 写：
+
+```json
+{
+  "dependencies": {
+    "com.netsync.framework": "https://github.com/flappyzheng/Net-Sync.git"
+  }
+}
+```
 
 ### 服务端复用（纯 .NET）
 
-`Runtime/Core/` 不依赖 UnityEngine，可把该目录源码链接进 .NET 服务端工程，用同一套业务类 + `NetWorld.StartServer(...)` 驱动；`Runtime/Unity/` 只在 Unity 客户端使用。
+`Runtime/Core/` 不依赖 UnityEngine，可把该目录源码链接进 .NET 服务端工程，用同一套业务类 + `NetWorld.StartServer(...)` 驱动；`Runtime/Unity/` 只在 Unity 客户端使用。详见 `Server~/README.md`，其中 `Server~/NetSync.Core.csproj`（netstandard2.1）已配好 Core 源码链接，可直接 `ProjectReference` 或借鉴其 `Compile Include`。
 
 ## 快速开始
 
