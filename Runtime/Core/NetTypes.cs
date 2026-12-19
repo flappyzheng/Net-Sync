@@ -99,6 +99,12 @@ namespace NetSync
         }
     }
 
+    /// <summary>可选传输层能力：服务端主动断开指定连接（NetWorld.DisconnectConnection 会调用）。</summary>
+    public interface IClientConnectionCloser
+    {
+        void DisconnectClient(int connectionId);
+    }
+
     /// <summary>
     /// 传输层抽象：只负责可靠有序的字节帧收发与连接事件。
     /// 实现：TcpNetTransport（独立进程/局域网/专用服）、Loopback（测试）、后续可接 Fantasy 房间通道。

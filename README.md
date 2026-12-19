@@ -190,6 +190,80 @@ manager.WebSocketPath = "/?ticket=ok";   // 或 manager.Token = "ok"
 - 接收端 `NetReader` 对 payload 做零拷贝切片。
 - 仍保留的优化空间：变化时的消息 byte[] 分配（可接对象池）、赋值置脏标记（避免每 tick 全量序列化）。
 
+## 帧同步（NetSync.FrameSync）
+
+状态同步与帧同步互不依赖，由接入项目在开局前自行选择；帧同步模式下服务端只做定序/定帧/转发/帧日志/检查点/重连响应，**不运行模拟逻辑**，客户端在 `OnLocalFrameAdvanced` 回调里本地确定性 Step。
+
+```csharp
+using NetSync.FrameSync;
+
+// 1) 服务端（Server / Host）：选项 + 通道
+var options = FrameSyncOptions.Default;
+options.Policy = FrameSyncPolicy.Relay;       // 或 Lockstep
+options.TickMs = 50;                          // 要求 [16,100] 且 1000 % TickMs == 0
+options.MaxPlayers = 2;
+var channel = new FrameSyncChannel<MyInput>(world, options);
+channel.ResolvePlayerKey = connId => LoginIdOf(connId); // 可选：重连按业务身份找回槽位
+
+// 2) 客户端：同一份通道类型（Unity 中用 FrameSyncBehaviour 承载保留 RPC）
+//    Unity: new FrameSyncChannel<MyInput>(world, options, frameSyncBehaviour)
+channel.OnMatchStart += (startFrame, startPayload, selfSlot) => { /* 用 startPayload 初始化本地模拟 */ };
+channel.OnLocalFrameAdvanced += frame => { /* 同步调用一次 Step(TickMs)；回调内 channel.LocalFrame 仍是旧值 frame */ };
+channel.OnRelayInput += input => { /* 按服务端 Seq 顺序应用输入 */ };
+channel.OnFrameBundle += bundle => { /* Lockstep 某帧输入集（含空输入/补空） */ };
+channel.OnPhaseChanged += phase => { };
+channel.OnChecksumMismatch += (frame, slotA, slotB, hashA, hashB) => { /* 仅通知，策略由业务决定 */ };
+channel.OnResyncExhausted += reason => { /* ResumeFailed / ResyncExhausted / ProtocolError */ };
+channel.CaptureState = frame => /* 返回可恢复的字节快照；null=不支持检查点 */ null;
+channel.LoadState = (frame, state) => { /* 恢复状态，不得调 Step */ };
+channel.ComputeStateHash = () => /* uint 状态哈希 */ 0u;
+
+// 3) 驱动（Unity 由 FrameSyncBehaviour.Update 自动调用；必须晚于 NetWorld.Tick/Poll）
+channel.StartMatch(0, startPayload);          // 服务端
+channel.Tick(deltaSeconds);                   // 服务端计时 + 客户端帧推进
+channel.Submit(input);                        // Relay 立即发；Lockstep 目标 = LocalFrame + InputDelay
+channel.SubmitForFrame(target, input);        // 仅 Lockstep，target >= LocalFrame + 1
+// 重连：重建 NetWorld 后 channel.RebindWorld(world); 连接就绪后 channel.OnTransportConnected();
+```
+
+要点与约束：
+
+- **帧执行契约**：`LocalFrame` = 已完成 Step 次数 = 下一待执行帧号；执行帧 `F` 顺序：投递输入 → `OnFrameLocalFrameAdvanced(F)`（业务同步 Step 一次）→ 回调返回后 `LocalFrame = F + 1` → 按间隔发心跳/checksum/checkpoint。
+- **Relay 约束**：输入到达时各端 `LocalFrame` 可能不同，业务必须保证输入与模拟时间无关；Lockstep 由服务端关闭帧（收齐全部在线槽位 / 超时补空 / 空帧按 TickMs 关闭），客户端未收到该帧 bundle 不得推进。
+- **断线重连**：默认从本地 `LocalFrame` 续追（Delta）；本地状态丢失或日志被 `LogRetentionFrames` 裁剪才回退 `Checkpoint`（取最新检查点 ≤ 目标帧）→ `Full`（`RpcFrameStart` 重发 startPayload + 全量帧）。
+- **保留 RPC 方法名**：`CmdSubmitInput` / `CmdSubmitInputForFrame` / `CmdFrameHeartbeat` / `CmdSubmitCheckpoint` / `CmdResumeRequest` / `RpcFrameStart` / `RpcFrameRelay` / `RpcFrameBundle` / `RpcFrameHeartbeat` / `RpcPhaseChanged` / `RpcResumeResponse` / `RpcFrameDelta` / `RpcRequestCheckpoint` / `RpcResyncRequired` / `RpcMatchAbort`（业务自定义 RPC 请避开）。
+- **Unity**：`FrameSyncBehaviour` 标 `[DefaultExecutionOrder(100)]`，晚于 `NetworkManager.Update(0)` 保证本帧收包先 Poll 再 Tick；挂在带 `NetworkIdentity` 的场景对象上；`NetWorld.Active` 变化时自动 `RebindWorld` 并保留 `LocalFrame`/本地状态。
+- **Local/Host 单进程**：`NetWorld.StartLocal()`/Host 本地连接 `0` 走同进程内联分发，事件不重复触发。
+- **编码**：`FrameSyncCodec` 固定线格式（`int count; count × { int frame; int inputCount; inputs... }`）；协议版本 `FrameSyncOptions.ProtocolVersion = 1` 写入 `RpcFrameStart` 头部，两端不一致拒绝开局。
+
+## 确定性工具（NetSync.Determinism，可选）
+
+帧同步一致性由接入项目负责；框架提供可直接复用的定点数学 + 编译期检查，与 `FrameSyncChannel` 解耦（不强制使用）。
+
+```csharp
+using NetSync.Determinism;
+
+var a = Fix64.Parse("1.5");                 // InvariantCulture + BigInteger 精确解析，不经 double
+var b = FixedMath.Sqrt(a);                  // 整数逐位开方
+var s = FixedMath.Sin(a);                   // 固定迭代 CORDIC
+var rng = new DeterministicRandom(seed);    // xorshift128+；SplitMix64 种子派生
+var u = rng.NextUnitFix64();                // [0,1)
+var str = a.ToFixed2String();               // 半数远离零
+```
+
+- `Fix64`：Q32.32，范围 `[-2^31, 2^31)`，溢出/除零抛异常；`*` 为 4 个 32×32 拆解 64×64→128 位右移 32 向零截断；不提供 `double/float → Fix64` 转换。
+- 编译期确定性检查：`DeterminismAnalyzer~/` 构建产物 `Analyzer/NetSync.Determinism.Analyzer.dll`（`.meta` 标 `RoslynAnalyzer`）。仅对带 `[assembly: NetSync.Determinism.Deterministic]` 的程序集生效：
+
+| ID | 级别 | 规则 |
+|---|---|---|
+| NSD001 | Error | `float` / `double` / `decimal` 类型（字段/属性/局部/参数/返回/泛型实参） |
+| NSD002 | Error | `System.Math` / `MathF` / `Random`、`DateTime.Now/UtcNow/Today`、`DateTimeOffset.Now/UtcNow`、`Stopwatch`、`Environment.TickCount*`、`Guid.NewGuid()`、`System.Threading.*` / `Tasks.*` |
+| NSD003 | Error | 未显式 `InvariantCulture` 的数值 `Parse` / `TryParse` / `ToString` / `string.Format` |
+| NSD004 | Warning | `foreach` / `Keys` / `Values` 遍历 `Dictionary<,>` / `HashSet<>`（上一行 `// deterministic-allow: 原因` 豁免） |
+| NSD005 | Error | `string.GetHashCode()` |
+| NSD006 | Error | `unsafe` / `DllImport` / `Marshal.*` 等平台相关代码 |
+| NSD007 | Error | `[DeterministicData]` 类型含上述禁止类型 |
+
 ## 目录结构
 
 ```
@@ -199,13 +273,17 @@ NetSync/
     NetSync.Runtime.asmdef (assembly name: NetSync)
     Core/                 纯 C#：NetWorld / NetObject / 序列化 / Tcp / WebSocket / Kcp / 源生成接口
     Core/Kcp/             KCP C# 移植（源自 Fantasy / skywind3000 kcp，见 THIRD_PARTY_NOTICES.md）
+    Core/FrameSync/       帧同步：Options / Types / Codec / Log / RpcEndpoint / Channel
+    Core/Determinism/     Fix64 / FixedMath / DeterministicRandom / 属性
     Plugins/WebGL/        浏览器 WebSocket 桥接（NetSyncWebSocket.jslib）
-    Unity/                NetworkManager / NetworkIdentity / NetworkBehaviour
+    Unity/                NetworkManager / NetworkIdentity / NetworkBehaviour / FrameSyncBehaviour / FrameSyncNetworkManager
     link.xml              IL2CPP 保留
   THIRD_PARTY_NOTICES.md  第三方开源声明（Fantasy-Next / KCP）
   Analyzer/
     NetSync.SourceGenerator.dll (+ .meta RoslynAnalyzer)
+    NetSync.Determinism.Analyzer.dll (+ .meta RoslynAnalyzer)
   SourceGenerator~/       生成器源码与 csproj（~ 目录 Unity 忽略）
+  DeterminismAnalyzer~/   确定性分析器源码与 csproj（~ 目录 Unity 忽略）
   Samples~/Basic/         示例
 ```
 
@@ -216,8 +294,9 @@ NetSync/
 ```bash
 cd RollsRoyceClient/Tools/NetSyncVerify
 dotnet run -c Release
-# NetSync verify: 83 passed, 0 failed
+# NetSync verify: 347 passed, 0 failed
 #[perf] steady state 2000 ticks (server+client) allocated=0 bytes
+#[perf] FrameSync steady state client ticks allocated=0 bytes
 ```
 
-覆盖内容：序列化往返、Local 单机、Server+Client 回环（SyncVar/hook/Command/ClientRpc/TargetRpc）、动态 Spawn/Despawn、`[Server]`/`[Client]` 守卫与 `requiresAuthority`、真实 TCP（含握手令牌）、真实 WebSocket（含 >64KB 大帧、路径票据校验）、真实 KCP（握手、SyncVar/Command/RPC、>MTU 分片大消息、令牌校验）、源生成器快速路径、稳态零分配。
+覆盖内容：序列化往返、Local 单机、Server+Client 回环（SyncVar/hook/Command/ClientRpc/TargetRpc）、动态 Spawn/Despawn、`[Server]`/`[Client]` 守卫与 `requiresAuthority`、真实 TCP（含握手令牌）、真实 WebSocket（含 >64KB 大帧、路径票据校验）、真实 KCP（握手、SyncVar/Command/RPC、>MTU 分片大消息、令牌校验）、源生成器快速路径、稳态零分配；帧同步（Relay/Lockstep/InputDelay/超时补空/断线 Delta/Checkpoint/Full/日志裁剪/校验和事件/RequestResync/槽位重连/RebindWorld/Pause-Resume/Codec/稳态零分配）；Fix64/FixedMath/DeterministicRandom 测试向量；Analyzer NSD001~NSD007 正反例。

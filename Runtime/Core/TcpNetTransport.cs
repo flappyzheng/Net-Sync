@@ -13,7 +13,7 @@ namespace NetSync
     /// 主线程 Poll 驱动，非阻塞读；适合小包、中低频状态同步（20Hz）。
     /// 联机正式环境可换 Fantasy 房间通道适配器实现同一 <see cref="INetTransport"/>。
     /// </summary>
-    public sealed class TcpNetTransport : INetTransport
+    public sealed class TcpNetTransport : INetTransport, IClientConnectionCloser
     {
         private const int MaxMessageBytes = 8 * 1024 * 1024;
 
@@ -131,6 +131,14 @@ namespace NetSync
                 // 首帧发送握手令牌（TCP 没有 WebSocket 那样的握手路径，用一帧承载）
                 WriteFrame(_clientStream, Encoding.UTF8.GetBytes(Token), 0);
             }
+        }
+
+        public void DisconnectClient(int connectionId)
+        {
+            if (!_connections.TryGetValue(connectionId, out var conn)) return;
+            _connections.Remove(connectionId);
+            try { conn.Stream.Dispose(); } catch { }
+            try { conn.Client.Close(); } catch { }
         }
 
         public void Stop()

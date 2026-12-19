@@ -17,7 +17,7 @@ namespace NetSync
     /// - 主线程 Poll 驱动，非阻塞，无后台线程；
     /// - WebGL 平台不支持裸 Socket，请用 Fantasy 房间通道适配器（INetTransport）接入。
     /// </summary>
-    public sealed class WebSocketNetTransport : INetTransport
+    public sealed class WebSocketNetTransport : INetTransport, IClientConnectionCloser
     {
         private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         private const int MaxMessageBytes = 8 * 1024 * 1024;
@@ -171,6 +171,14 @@ namespace NetSync
                 try { client.Close(); } catch { }
                 NetLog.Error($"WebSocket 连接失败 {host}:{port}: {(e.InnerException ?? e).Message}");
             }
+        }
+
+        public void DisconnectClient(int connectionId)
+        {
+            if (!_connections.TryGetValue(connectionId, out var conn)) return;
+            _connections.Remove(connectionId);
+            try { conn.Stream.Dispose(); } catch { }
+            try { conn.Client.Close(); } catch { }
         }
 
         public void Stop()

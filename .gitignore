@@ -1,6 +1,8 @@
 SourceGenerator~/bin/
 SourceGenerator~/obj/
 SourceGenerator~/gen*/
+DeterminismAnalyzer~/bin/
+DeterminismAnalyzer~/obj/
 Server~/bin/
 Server~/obj/
 *.user

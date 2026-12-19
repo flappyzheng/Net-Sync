@@ -24,7 +24,7 @@ namespace NetSync
     /// 返回非空字符串即拒绝（服务端回 Disconnect 带原因，客户端不再重试）。
     /// WebGL 不支持 UDP，请用 WebSocket 或 Fantasy 房间通道适配器。
     /// </summary>
-    public sealed class KcpNetTransport : INetTransport
+    public sealed class KcpNetTransport : INetTransport, IClientConnectionCloser
     {
         private enum KcpHeader : byte
         {
@@ -149,6 +149,18 @@ namespace NetSync
             _clientLastRequestMs = 0;
             _clientPeer = CreateClientPeer(NewChannelId());
             SendRequestConnection();
+        }
+
+        public void DisconnectClient(int connectionId)
+        {
+            if (!_peersByConn.TryGetValue(connectionId, out var peer)) return;
+            if (_serverSocket != null)
+            {
+                try { SendServerHeader(peer.EndPoint, peer.ChannelId, KcpHeader.Disconnect, string.Empty); } catch { }
+            }
+
+            RemoveServerPeer(peer.ChannelId, notify: false);
+            if (_disconnectBuffer.Count > 0) _disconnectBuffer.Remove(connectionId);
         }
 
         public void Stop()

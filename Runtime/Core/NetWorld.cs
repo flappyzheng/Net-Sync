@@ -68,6 +68,40 @@ namespace NetSync
             }
         }
 
+        /// <summary>服务端对象实例变化事件：连接建立（含 Host 本地连接 0）。connId 为连接 id。</summary>
+        public event Action<int>? ClientConnected;
+
+        /// <summary>服务端对象实例变化事件：连接断开（含 DisconnectConnection 踢人）。</summary>
+        public event Action<int>? ClientDisconnected;
+
+        /// <summary>客户端 transport 断开事件（供重连逻辑冻结本地状态）。</summary>
+        public event Action? OnClientDisconnected;
+
+        /// <summary>服务端视角的连接快照枚举（Host 含本地连接 0）。</summary>
+        public IEnumerable<NetConnection> Connections => _connections.Values;
+
+        /// <summary>服务端主动断开指定连接（Host 本地连接 0 不可断开）。会触发 ClientDisconnected。</summary>
+        public void DisconnectConnection(int connectionId)
+        {
+            if (!IsServer) return;
+            if (!_connections.TryGetValue(connectionId, out var conn)) return;
+            if (conn.IsLocal) return;
+            _connections.Remove(connectionId);
+            if (_transport is IClientConnectionCloser closer)
+            {
+                try
+                {
+                    closer.DisconnectClient(connectionId);
+                }
+                catch (Exception e)
+                {
+                    NetLog.Warning("transport disconnect failed: " + e.Message);
+                }
+            }
+
+            ClientDisconnected?.Invoke(connectionId);
+        }
+
         /// <summary>服务端视角的连接数（Host 含本地连接 0，与 Mirror 的 NetworkServer.connections.Count 口径一致）。</summary>
         public int ServerConnectionCount => _connections.Count;
 
@@ -106,6 +140,7 @@ namespace NetSync
             _connections[_localConnection.Id] = _localConnection;
             _assigned = true;
             Active = this;
+            ClientConnected?.Invoke(_localConnection.Id);
         }
 
         /// <summary>Host 模式：本地做服务器和客户端，同时可接受远端客户端接入。</summary>
@@ -119,6 +154,7 @@ namespace NetSync
             _assigned = true;
             Active = this;
             AttachServerTransport(transport, port);
+            ClientConnected?.Invoke(_localConnection.Id);
         }
 
         /// <summary>专用服务器模式（headless）。</summary>
@@ -215,11 +251,26 @@ namespace NetSync
 
             SendFullStateTo(conn);
             conn.IsReady = true;
+            ClientConnected?.Invoke(connectionId);
         }
 
         private void OnTransportClientDisconnected(int connectionId)
         {
-            _connections.Remove(connectionId);
+            if (IsServer)
+            {
+                if (_connections.TryGetValue(connectionId, out var conn))
+                {
+                    _connections.Remove(connectionId);
+                    if (!conn.IsLocal) ClientDisconnected?.Invoke(connectionId);
+                }
+
+                return;
+            }
+
+            if (IsClient)
+            {
+                OnClientDisconnected?.Invoke();
+            }
         }
 
         private void OnTransportDataReceived(int connectionId, byte[] data)
