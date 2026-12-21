@@ -42,6 +42,7 @@ namespace NetSync.FrameSync
         public const string RpcFrameRelay = "RpcFrameRelay";
         public const string RpcFrameBundle = "RpcFrameBundle";
         public const string RpcFrameHeartbeat = "RpcFrameHeartbeat";
+        public const string RpcTimeAdjust = "RpcTimeAdjust";
         public const string RpcPhaseChanged = "RpcPhaseChanged";
         public const string RpcResumeResponse = "RpcResumeResponse";
         public const string RpcFrameDelta = "RpcFrameDelta";
@@ -77,6 +78,8 @@ namespace NetSync.FrameSync
         void HandleRpcFrameBundle(int frame, byte[] inputsBlob);
 
         void HandleRpcFrameHeartbeat(int serverFrame, int lastSeq);
+
+        void HandleRpcTimeAdjust(int expectedLocalFrame, int serverElapsedMs);
 
         void HandleRpcPhaseChanged(byte phase);
 

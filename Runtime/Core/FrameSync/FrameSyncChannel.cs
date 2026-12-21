@@ -49,6 +49,21 @@ namespace NetSync.FrameSync
         private readonly Dictionary<int, FrameBundle> _deltaBundles = new Dictionary<int, FrameBundle>();
         private readonly SortedDictionary<int, FrameInput> _relayBuffer = new SortedDictionary<int, FrameInput>();
         private readonly Queue<PendingInput> _pendingClientInputs = new Queue<PendingInput>();
+        private readonly byte[]?[] _lastClosedPayloads;
+
+        // Lockstep 输入预测/回滚（PredictionFrames > 0 时启用）
+        private int _authorityLocalFrame;
+        private readonly Dictionary<int, FrameBundle> _predictedHistory = new Dictionary<int, FrameBundle>();
+        private readonly SortedDictionary<int, byte[]> _rollbackSnapshots = new SortedDictionary<int, byte[]>();
+        private readonly Dictionary<int, byte[]> _ownInputByFrame = new Dictionary<int, byte[]>();
+        private readonly byte[]?[] _lastAuthorityInputs;
+        private bool _isRollingBack;
+        private bool _predictionHookWarned;
+
+        // 回放（StartReplay 后进入，不走网络/心跳/检查点）
+        private FrameSyncReplay? _replay;
+        private readonly Dictionary<int, FrameBundle> _replayBundles = new Dictionary<int, FrameBundle>();
+        private readonly SortedDictionary<int, byte[]> _replaySnapshots = new SortedDictionary<int, byte[]>();
 
         private NetWorld _world;
         private readonly object _rpcTarget;
@@ -67,6 +82,8 @@ namespace NetSync.FrameSync
         private int _relayServerFrame;
         private double _serverAccumMs;
         private double _closeWaitMs;
+        private double _serverElapsedMs;
+        private int _serverFramesSinceTimeAdjust;
         private long _droppedInputs;
         private long _droppedPayloadTooLarge;
 
@@ -75,6 +92,7 @@ namespace NetSync.FrameSync
         private int _selfSlot = -1;
         private int _clientServerFrame;
         private double _accumMs;
+        private double _adjustedTickMs;
         private double _resumeElapsedMs;
         private bool _frozen;
         private bool _isCatchingUp;
@@ -129,6 +147,9 @@ namespace NetSync.FrameSync
 
         public event Action<int>? OnResyncExhausted;
 
+        /// <summary>预测回滚发生时触发，参数=回滚到的权威帧号（业务应据此刷新表现；随后会重新触发 OnFrameBundle / OnLocalFrameAdvanced 重放该帧及之后的预测帧）。</summary>
+        public event Action<int>? OnRollback;
+
         // ---------------- 构造 / 生命周期 ----------------
 
         public FrameSyncChannel(NetWorld world, FrameSyncOptions options)
@@ -145,6 +166,9 @@ namespace NetSync.FrameSync
             if (world == null) throw new ArgumentNullException(nameof(world));
             _options = options.Normalize();
             _options.Validate();
+            _adjustedTickMs = _options.TickMs;
+            _lastClosedPayloads = new byte[]?[_options.MaxPlayers];
+            _lastAuthorityInputs = new byte[]?[_options.MaxPlayers];
             _log = new FrameSyncLog(_options.LogRetentionFrames, _options.Policy == FrameSyncPolicy.Lockstep);
 
             _slots = new SlotState[_options.MaxPlayers];
@@ -246,6 +270,28 @@ namespace NetSync.FrameSync
 
         public long DroppedPayloadTooLarge => _droppedPayloadTooLarge;
 
+        /// <summary>当前生效的客户端帧间隔（毫秒；时间对齐调整后可能落在 TickMs 的 0.8x~1.33x 之间）。</summary>
+        public double CurrentTickIntervalMs => _adjustedTickMs;
+
+        /// <summary>客户端已确认（收到权威 bundle）的最大 LocalFrame 目标（下一待执行帧号）。</summary>
+        public int AuthorityLocalFrame => _authorityLocalFrame;
+
+        /// <summary>是否正在回滚重放预测帧（业务可跳过渲染/特效）。</summary>
+        public bool IsRollingBack => _isRollingBack;
+
+        /// <summary>预测回滚是否实际可用（Lockstep + PredictionFrames&gt;0 + 业务提供 CaptureState/LoadState）。</summary>
+        public bool IsPredictionActive => _options.PredictionFrames > 0
+                                          && _options.Policy == FrameSyncPolicy.Lockstep
+                                          && _replay == null
+                                          && CaptureState != null
+                                          && LoadState != null;
+
+        /// <summary>是否处于回放模式（StartReplay 后）。</summary>
+        public bool IsReplay => _replay != null;
+
+        /// <summary>当前回放的最后一帧（-1 表示无）。</summary>
+        public int ReplayEndFrame => _replay != null ? _replay.EndFrame : -1;
+
         // ---------------- 服务端 API ----------------
 
         public void StartMatch(int startFrame, byte[] startPayload)
@@ -265,7 +311,16 @@ namespace NetSync.FrameSync
             _relayServerFrame = startFrame;
             _serverAccumMs = 0;
             _closeWaitMs = 0;
+            _serverElapsedMs = 0;
+            _serverFramesSinceTimeAdjust = 0;
+            Array.Clear(_lastClosedPayloads, 0, _lastClosedPayloads.Length);
             _pendingByFrame.Clear();
+            _authorityLocalFrame = startFrame;
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
+            _ownInputByFrame.Clear();
+            Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
+            _isRollingBack = false;
             _reportedMismatches.Clear();
             _log.Reset(startFrame);
             for (var i = 0; i < _slots.Length; i++)
@@ -330,8 +385,20 @@ namespace NetSync.FrameSync
             _relayServerFrame = 0;
             _serverAccumMs = 0;
             _closeWaitMs = 0;
+            _serverElapsedMs = 0;
+            _serverFramesSinceTimeAdjust = 0;
+            Array.Clear(_lastClosedPayloads, 0, _lastClosedPayloads.Length);
             _droppedInputs = 0;
             _droppedPayloadTooLarge = 0;
+            _authorityLocalFrame = 0;
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
+            _ownInputByFrame.Clear();
+            Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
+            _isRollingBack = false;
+            _replay = null;
+            _replayBundles.Clear();
+            _replaySnapshots.Clear();
             _pendingByFrame.Clear();
             _reportedMismatches.Clear();
             _pendingBundles.Clear();
@@ -389,12 +456,216 @@ namespace NetSync.FrameSync
             return _log.TryGetCheckpoint(frame, out state);
         }
 
+        // ---------------- 录像导出 / 回放 ----------------
+
+        /// <summary>
+        /// 服务端导出录像：StartPayload + StartFrame..endFrame 的全部帧输入 + 快照。
+        /// endFrame&lt;0 时默认取当前已关闭的最后一帧；snapshots 为空时使用服务端缓存的检查点（最多 2 个）。
+        /// </summary>
+        public FrameSyncReplay? CreateReplay(int endFrame = -1, IReadOnlyList<FrameSyncReplaySnapshot>? snapshots = null)
+        {
+            if (_world == null || !_world.IsServer)
+            {
+                NetLog.Warning("[FrameSync] CreateReplay 只能在服务器 / Host 调用");
+                return null;
+            }
+
+            if (!_started) return null;
+
+            if (endFrame < 0)
+            {
+                endFrame = _options.Policy == FrameSyncPolicy.Relay ? _relayServerFrame - 1 : _highestClosedFrame;
+            }
+
+            if (endFrame < _startFrame) endFrame = _startFrame - 1;
+
+            var replay = new FrameSyncReplay
+            {
+                Format = FrameSyncReplay.FormatVersion,
+                Policy = _options.Policy,
+                TickMs = _options.TickMs,
+                StartFrame = _startFrame,
+                StartPayload = CopyBytes(_startPayload),
+                EndFrame = endFrame,
+                Bundles = endFrame >= _startFrame ? _log.BuildBundles(_startFrame, endFrame) : Array.Empty<FrameBundle>(),
+            };
+
+            var list = new List<FrameSyncReplaySnapshot>();
+            if (snapshots != null)
+            {
+                for (var i = 0; i < snapshots.Count; i++)
+                {
+                    var s = snapshots[i];
+                    if (s.Frame < _startFrame || s.Frame > endFrame + 1) continue;
+                    list.Add(new FrameSyncReplaySnapshot { Frame = s.Frame, State = CopyBytes(s.State) });
+                }
+            }
+            else
+            {
+                var cps = _log.GetCheckpoints();
+                for (var i = 0; i < cps.Count; i++)
+                {
+                    if (cps[i].Key < _startFrame || cps[i].Key > endFrame + 1) continue;
+                    list.Add(new FrameSyncReplaySnapshot { Frame = cps[i].Key, State = CopyBytes(cps[i].Value) });
+                }
+            }
+
+            list.Sort((a, b) => a.Frame.CompareTo(b.Frame));
+            replay.Snapshots = list.ToArray();
+            return replay;
+        }
+
+        /// <summary>
+        /// 在客户端/任意端进入回放模式：按录像 StartPayload 触发 OnMatchStart 初始化业务状态，之后用 StepReplay / SeekReplay 驱动。
+        /// 回放期间不发送任何网络消息、不触发心跳/检查点。
+        /// </summary>
+        public void StartReplay(FrameSyncReplay replay)
+        {
+            if (replay == null) throw new ArgumentNullException(nameof(replay));
+            _replay = replay;
+            _replayBundles.Clear();
+            _replaySnapshots.Clear();
+            var bundles = replay.Bundles ?? Array.Empty<FrameBundle>();
+            for (var i = 0; i < bundles.Length; i++)
+            {
+                var b = bundles[i];
+                if (b.Frame < replay.StartFrame || b.Frame > replay.EndFrame) continue;
+                _replayBundles[b.Frame] = b;
+            }
+
+            var snaps = replay.Snapshots ?? Array.Empty<FrameSyncReplaySnapshot>();
+            for (var i = 0; i < snaps.Length; i++)
+            {
+                if (snaps[i].Frame < replay.StartFrame || snaps[i].Frame > replay.EndFrame + 1) continue;
+                _replaySnapshots[snaps[i].Frame] = CopyBytes(snaps[i].State);
+            }
+
+            _startFrame = replay.StartFrame;
+            _startPayload = CopyBytes(replay.StartPayload);
+            _localFrame = replay.StartFrame;
+            _clientServerFrame = replay.StartFrame;
+            _authorityLocalFrame = replay.StartFrame;
+            _matchStarted = true;
+            _hasLocalState = true;
+            _frozen = false;
+            _isCatchingUp = false;
+            _isRollingBack = false;
+            _resumeActive = false;
+            _awaitingResumeResponse = false;
+            _pendingResumeSend = false;
+            _accumMs = 0;
+            _adjustedTickMs = replay.TickMs > 0 ? replay.TickMs : _options.TickMs;
+            _pendingBundles.Clear();
+            _deltaBundles.Clear();
+            _relayBuffer.Clear();
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
+            _nextRelaySeq = 1;
+
+            SetPhaseAndNotify(FrameSyncPhase.Running);
+            OnMatchStart?.Invoke(replay.StartFrame, CopyBytes(replay.StartPayload), -1);
+        }
+
+        /// <summary>回放下一个逻辑帧（交付该帧输入 → OnLocalFrameAdvanced）；已到末尾返回 false。</summary>
+        public bool StepReplay()
+        {
+            var replay = _replay;
+            if (replay == null) return false;
+            if (_localFrame > replay.EndFrame) return false;
+            var frame = _localFrame;
+            FrameBundle bundle;
+            if (!_replayBundles.TryGetValue(frame, out bundle))
+            {
+                bundle = new FrameBundle { Frame = frame, Inputs = Array.Empty<FrameInput>() };
+            }
+
+            if (replay.Policy == FrameSyncPolicy.Lockstep)
+            {
+                OnFrameBundle?.Invoke(bundle);
+            }
+            else
+            {
+                DeliverReplayRelayInputs(bundle);
+            }
+
+            OnLocalFrameAdvanced?.Invoke(frame);
+            _localFrame = frame + 1;
+            return true;
+        }
+
+        /// <summary>
+        /// 回放跳转到目标 LocalFrame（状态 S(target) 对应 LocalFrame=target）。
+        /// 向前：逐帧重放；向后：必须存在 Frame &lt;= target 的快照且业务提供 LoadState，否则返回 false。
+        /// </summary>
+        public bool SeekReplay(int targetFrame)
+        {
+            var replay = _replay;
+            if (replay == null) return false;
+            if (targetFrame < replay.StartFrame || targetFrame > replay.EndFrame + 1) return false;
+            if (targetFrame == _localFrame) return true;
+
+            if (targetFrame > _localFrame)
+            {
+                while (_localFrame < targetFrame)
+                {
+                    if (!StepReplay()) return false;
+                }
+
+                return true;
+            }
+
+            // 向后跳：找 <= target 的最近快照
+            var snapshotFrame = -1;
+            byte[]? snapshotState = null;
+            foreach (var kv in _replaySnapshots)
+            {
+                if (kv.Key > targetFrame) break;
+                snapshotFrame = kv.Key;
+                snapshotState = kv.Value;
+            }
+
+            if (snapshotFrame < 0 || snapshotState == null || LoadState == null) return false;
+            LoadState(snapshotFrame, CopyBytes(snapshotState));
+            _localFrame = snapshotFrame;
+            while (_localFrame < targetFrame)
+            {
+                if (!StepReplay()) return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>退出回放模式。</summary>
+        public void StopReplay()
+        {
+            if (_replay == null) return;
+            _replay = null;
+            _replayBundles.Clear();
+            _replaySnapshots.Clear();
+            _matchStarted = false;
+            SetPhaseAndNotify(FrameSyncPhase.Idle);
+        }
+
+        private void DeliverReplayRelayInputs(FrameBundle bundle)
+        {
+            var inputs = bundle.Inputs;
+            if (inputs == null || inputs.Length == 0) return;
+            var ordered = new FrameInput[inputs.Length];
+            Array.Copy(inputs, ordered, inputs.Length);
+            Array.Sort(ordered, (a, b) => a.Seq.CompareTo(b.Seq));
+            for (var i = 0; i < ordered.Length; i++)
+            {
+                OnRelayInput?.Invoke(ordered[i]);
+            }
+        }
+
         // ---------------- 客户端操作 ----------------
 
         public void Submit(TInput input)
         {
             if (input == null) return;
             if (_world == null) return;
+            if (_replay != null) return;
             if (_phase != FrameSyncPhase.Running || _frozen || !CanSendCommand())
             {
                 EnqueuePending(input, false, 0);
@@ -408,6 +679,7 @@ namespace NetSync.FrameSync
         {
             if (input == null) return;
             if (_world == null) return;
+            if (_replay != null) return;
             if (_options.Policy != FrameSyncPolicy.Lockstep)
             {
                 NetLog.Warning("[FrameSync] SubmitForFrame 仅支持 Lockstep");
@@ -453,6 +725,7 @@ namespace NetSync.FrameSync
 
         public void Tick(float deltaSeconds)
         {
+            if (_replay != null) return;
             if (_world == null) return;
             if (deltaSeconds < 0f) deltaSeconds = 0f;
 
@@ -477,20 +750,29 @@ namespace NetSync.FrameSync
 
         private void ClientAdvance(float deltaSeconds)
         {
-            if (_options.Policy == FrameSyncPolicy.Lockstep && !HasBundle(_localFrame)) return;
+            if (_options.Policy == FrameSyncPolicy.Lockstep && !HasBundle(_localFrame) && !CanPredict(_localFrame)) return;
 
+            var tickMs = _adjustedTickMs;
             _accumMs += deltaSeconds * 1000.0;
             var steps = 0;
-            while (_accumMs >= _options.TickMs && steps < _options.MaxCatchUpStepsPerTick)
+            while (_accumMs >= tickMs && steps < _options.MaxCatchUpStepsPerTick)
             {
-                if (_options.Policy == FrameSyncPolicy.Lockstep && !HasBundle(_localFrame)) break;
-                _accumMs -= _options.TickMs;
+                if (_options.Policy == FrameSyncPolicy.Lockstep && !HasBundle(_localFrame))
+                {
+                    if (!CanPredict(_localFrame)) break;
+                    _accumMs -= tickMs;
+                    ExecutePredictedFrame(_localFrame);
+                    steps++;
+                    continue;
+                }
+
+                _accumMs -= tickMs;
                 ExecuteFrame(_localFrame);
                 steps++;
             }
 
             // 防积压：达到每 Tick 最大步数后仍有积压直接清零，不丢帧推进
-            if (_accumMs >= _options.TickMs) _accumMs = 0;
+            if (_accumMs >= tickMs) _accumMs = 0;
         }
 
         private bool HasBundle(int frame)
@@ -498,9 +780,24 @@ namespace NetSync.FrameSync
             return _pendingBundles.ContainsKey(frame) || _deltaBundles.ContainsKey(frame);
         }
 
+        private bool CanPredict(int frame)
+        {
+            if (!IsPredictionActive) return false;
+            if (_predictionHookWarned) return false;
+            if (!_matchStarted || _frozen || _isCatchingUp || _resumeActive) return false;
+            if (frame < _authorityLocalFrame) return false; // 已关闭帧应以权威 bundle 为准（缺失则等待补帧）
+            return frame < _authorityLocalFrame + _options.PredictionFrames;
+        }
+
+        private void ExecutePredictedFrame(int frame)
+        {
+            var bundle = BuildPredictedBundle(frame);
+            _predictedHistory[frame] = bundle;
+            ExecuteFrameWithBundle(frame, bundle);
+        }
+
         private void ExecuteFrame(int frame)
         {
-            // step 2: 投递该帧输入
             if (_options.Policy == FrameSyncPolicy.Lockstep)
             {
                 FrameBundle bundle;
@@ -510,22 +807,46 @@ namespace NetSync.FrameSync
 
                 _deltaBundles.Remove(frame);
                 _pendingBundles.Remove(frame);
-                OnFrameBundle?.Invoke(bundle);
+                ExecuteFrameWithBundle(frame, bundle);
+                return;
             }
-            else if (_deltaBundles.TryGetValue(frame, out var relayBundle))
+
+            if (_deltaBundles.TryGetValue(frame, out var relayBundle))
             {
                 _deltaBundles.Remove(frame);
                 DeliverRelayBundle(relayBundle);
             }
 
+            ExecuteFrameCore(frame);
+        }
+
+        /// <summary>Lockstep 执行一帧：先投递输入 bundle（OnFrameBundle），再走公共 ExecuteFrameCore。</summary>
+        private void ExecuteFrameWithBundle(int frame, FrameBundle bundle)
+        {
+            OnFrameBundle?.Invoke(bundle);
+            ExecuteFrameCore(frame);
+        }
+
+        private void ExecuteFrameCore(int frame)
+        {
             // step 3: 业务同步 Step（参数=刚执行完/正在执行的帧号；回调返回时状态为 S(frame+1)）
             OnLocalFrameAdvanced?.Invoke(frame);
 
             // step 4: 回调返回后才推进 LocalFrame
             _localFrame = frame + 1;
 
-            // step 5: 心跳 / checksum / checkpoint
-            if (!_isCatchingUp)
+            // 预测模式：记录回滚快照 S(LocalFrame)
+            if (IsPredictionActive && !_isCatchingUp && CaptureState != null)
+            {
+                var snap = CaptureState(_localFrame);
+                if (snap != null)
+                {
+                    _rollbackSnapshots[_localFrame] = snap;
+                }
+            }
+
+            // step 5: 心跳 / checksum / checkpoint（追帧、回滚重放、未确认的预测帧不发）
+            if (!_isCatchingUp && !_isRollingBack && !(IsPredictionActive && _localFrame > _authorityLocalFrame))
             {
                 SendHeartbeatIfDue(_localFrame);
                 TrySubmitCheckpoint(_localFrame);
@@ -541,6 +862,7 @@ namespace NetSync.FrameSync
 
             if (_options.Policy == FrameSyncPolicy.Relay)
             {
+                _serverElapsedMs += dtMs;
                 _serverAccumMs += dtMs;
                 if (_serverAccumMs < _options.TickMs) return;
                 while (_serverAccumMs >= _options.TickMs)
@@ -553,13 +875,30 @@ namespace NetSync.FrameSync
                     {
                         SendClientRpc(FrameSyncRpc.RpcFrameHeartbeat, _relayServerFrame, _nextSeq);
                     }
+
+                    OnServerFrameAdvanced();
                 }
 
                 return;
             }
 
+            _serverElapsedMs += dtMs;
             _closeWaitMs += dtMs;
             TryCloseLockstepFrames();
+        }
+
+        /// <summary>
+        /// 每推进一个逻辑帧调用：按 TimeAdjustIntervalFrames 周期向全体客户端下发帧时钟参考
+        /// （expectedLocalFrame = 客户端在此刻理论上应完成的 LocalFrame），客户端据此微调帧间隔做时间膨胀。
+        /// </summary>
+        private void OnServerFrameAdvanced()
+        {
+            if (_options.TimeAdjustIntervalFrames <= 0 || _options.PredictionFrames > 0) return;
+            _serverFramesSinceTimeAdjust++;
+            if (_serverFramesSinceTimeAdjust < _options.TimeAdjustIntervalFrames) return;
+            _serverFramesSinceTimeAdjust = 0;
+            var expectedLocalFrame = _options.Policy == FrameSyncPolicy.Relay ? _relayServerFrame : _highestClosedFrame + 1;
+            SendClientRpc(FrameSyncRpc.RpcTimeAdjust, expectedLocalFrame, (int)_serverElapsedMs);
         }
 
         private void TryCloseLockstepFrames()
@@ -582,6 +921,8 @@ namespace NetSync.FrameSync
                 }
 
                 if (onlineCount == 0) allSubmitted = false;
+                // 关帧计时：_closeWaitMs 只统计当前队首帧自成为队首以来的等待时间（上一帧关闭时归零，
+                // 提交路径立即关帧也归零），因此超时不会受更早帧的等待影响。
                 var timeoutMs = (double)_options.WaitInputTimeoutFrames * _options.TickMs;
                 var timeout = _closeWaitMs >= timeoutMs;
                 var idle = (inputs == null || inputs.Count == 0) && _closeWaitMs >= _options.TickMs;
@@ -593,19 +934,27 @@ namespace NetSync.FrameSync
                     for (var i = 0; i < inputs.Count; i++) bundleInputs.Add(inputs[i]);
                 }
 
-                if (timeout && !allSubmitted)
+                // 缺失输入补齐：超时始终补齐；RepeatLast 策略下任意关帧（含 idle 空帧）都沿用该槽位上一帧输入。
+                var repeatLast = _options.MissingInputPolicy == FrameSyncMissingInputPolicy.RepeatLast;
+                if (!allSubmitted && (timeout || repeatLast))
                 {
                     for (var s = 0; s < _slots.Length; s++)
                     {
                         var st = _slots[s];
                         if (!st.Assigned || st.ConnectionId < 0) continue;
                         if (HasSlotInput(inputs, s)) continue;
+                        byte[] filler = FrameSyncRpc.EmptyBytes;
+                        if (repeatLast && s < _lastClosedPayloads.Length && _lastClosedPayloads[s] != null && _lastClosedPayloads[s]!.Length > 0)
+                        {
+                            filler = CopyBytes(_lastClosedPayloads[s]);
+                        }
+
                         bundleInputs.Add(new FrameInput
                         {
                             Seq = ++_nextSeq,
                             Frame = f,
                             SenderId = s,
-                            Payload = FrameSyncRpc.EmptyBytes,
+                            Payload = filler,
                         });
                     }
                 }
@@ -613,6 +962,7 @@ namespace NetSync.FrameSync
                 bundleInputs.Sort(CompareInputs);
                 _pendingByFrame.Remove(f);
                 _log.RecordFrame(f, bundleInputs);
+                RememberClosedInputs(bundleInputs);
                 _highestClosedFrame = f;
                 _closeWaitMs = 0;
 
@@ -623,6 +973,21 @@ namespace NetSync.FrameSync
                 {
                     SendClientRpc(FrameSyncRpc.RpcFrameHeartbeat, f, _nextSeq);
                 }
+
+                OnServerFrameAdvanced();
+            }
+        }
+
+        /// <summary>记录每个槽位在最近一个已关闭帧中的输入载荷（供 RepeatLast 补齐）。</summary>
+        private void RememberClosedInputs(List<FrameInput> bundleInputs)
+        {
+            if (_options.MissingInputPolicy != FrameSyncMissingInputPolicy.RepeatLast) return;
+            Array.Clear(_lastClosedPayloads, 0, _lastClosedPayloads.Length);
+            for (var i = 0; i < bundleInputs.Count; i++)
+            {
+                var input = bundleInputs[i];
+                if (input.SenderId < 0 || input.SenderId >= _lastClosedPayloads.Length) continue;
+                _lastClosedPayloads[input.SenderId] = input.Payload != null && input.Payload.Length > 0 ? CopyBytes(input.Payload) : FrameSyncRpc.EmptyBytes;
             }
         }
 
@@ -750,6 +1115,7 @@ namespace NetSync.FrameSync
             if (phase == FrameSyncPhase.Paused || phase == FrameSyncPhase.Running)
             {
                 _accumMs = 0;
+                _adjustedTickMs = _options.TickMs;
             }
 
             OnPhaseChanged?.Invoke(phase);
@@ -927,7 +1293,25 @@ namespace NetSync.FrameSync
                 return;
             }
 
+            _ownInputByFrame[targetFrame] = CopyBytes(payload);
+            TrimOwnInputs();
             SendCmd(FrameSyncRpc.CmdSubmitInputForFrame, targetFrame, payload);
+        }
+
+        private void TrimOwnInputs()
+        {
+            if (_ownInputByFrame.Count == 0) return;
+            List<int>? remove = null;
+            foreach (var key in _ownInputByFrame.Keys)
+            {
+                // 已确认帧（< AuthorityLocalFrame）的输入不再需要；未确认/预测中的帧必须保留，回滚重预测要用自己的输入
+                if (key >= _authorityLocalFrame) continue;
+                if (remove == null) remove = new List<int>();
+                remove.Add(key);
+            }
+
+            if (remove == null) return;
+            for (var i = 0; i < remove.Count; i++) _ownInputByFrame.Remove(remove[i]);
         }
 
         // ---------------- 心跳 / 检查点 ----------------
@@ -1209,7 +1593,14 @@ namespace NetSync.FrameSync
             _localFrame = startFrame;
             _clientServerFrame = startFrame;
             _accumMs = 0;
+            _adjustedTickMs = _options.TickMs;
             _expectFullRestart = false;
+            _authorityLocalFrame = startFrame;
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
+            _ownInputByFrame.Clear();
+            Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
+            _isRollingBack = false;
             _pendingBundles.Clear();
             _deltaBundles.Clear();
             _relayBuffer.Clear();
@@ -1229,6 +1620,18 @@ namespace NetSync.FrameSync
 
             if (!resumeRestart)
             {
+                if (_options.PredictionFrames > 0 && !IsPredictionActive && !_predictionHookWarned)
+                {
+                    _predictionHookWarned = true;
+                    NetLog.Warning("[FrameSync] PredictionFrames>0 但未提供 CaptureState/LoadState，预测已禁用（回退等待权威 bundle）");
+                }
+
+                if (IsPredictionActive && CaptureState != null)
+                {
+                    var initial = CaptureState(_localFrame);
+                    if (initial != null) _rollbackSnapshots[_localFrame] = initial;
+                }
+
                 FlushPendingInputs();
                 TrySubmitCheckpoint(_localFrame);
             }
@@ -1277,16 +1680,217 @@ namespace NetSync.FrameSync
         void IFrameSyncChannelSink.HandleRpcFrameBundle(int frame, byte[] inputsBlob)
         {
             if (_world == null || !_world.IsClient) return;
+            if (_replay != null) return;
             var inputs = FrameSyncCodec.DecodeInputs(inputsBlob, frame);
-            if (frame < _localFrame) return;
-            _pendingBundles[frame] = new FrameBundle { Frame = frame, Inputs = inputs };
+            var bundle = new FrameBundle { Frame = frame, Inputs = inputs };
+
+            if (frame + 1 > _authorityLocalFrame) _authorityLocalFrame = frame + 1;
+
+            if (frame < _localFrame)
+            {
+                // 预测模式：该帧已按预测输入执行过 → 与权威 bundle 比对，一致则确认，不一致则回滚重放
+                if (IsPredictionActive && _predictedHistory.TryGetValue(frame, out var predicted))
+                {
+                    ConfirmOrRollback(frame, predicted, bundle);
+                }
+
+                return;
+            }
+
+            _pendingBundles[frame] = bundle;
             if (frame > _clientServerFrame) _clientServerFrame = frame;
+        }
+
+        // ---------------- 预测 / 回滚 ----------------
+
+        private FrameBundle BuildPredictedBundle(int frame)
+        {
+            var inputs = new List<FrameInput>(_options.MaxPlayers);
+            for (var s = 0; s < _options.MaxPlayers; s++)
+            {
+                byte[]? payload = s < _lastAuthorityInputs.Length ? _lastAuthorityInputs[s] : null;
+                if (s == _selfSlot && _ownInputByFrame.TryGetValue(frame, out var own))
+                {
+                    payload = own;
+                }
+
+                if (payload == null) continue;
+                inputs.Add(new FrameInput
+                {
+                    Seq = 0,
+                    Frame = frame,
+                    SenderId = s,
+                    Payload = CopyBytes(payload),
+                });
+            }
+
+            return new FrameBundle { Frame = frame, Inputs = inputs.ToArray() };
+        }
+
+        private void UpdateLastAuthorityInputs(FrameBundle authority)
+        {
+            Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
+            var inputs = authority.Inputs;
+            if (inputs == null) return;
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                var input = inputs[i];
+                if (input.SenderId < 0 || input.SenderId >= _lastAuthorityInputs.Length) continue;
+                _lastAuthorityInputs[input.SenderId] = CopyBytes(input.Payload);
+            }
+        }
+
+        private byte[] PayloadOfSlot(FrameBundle bundle, int slot)
+        {
+            var inputs = bundle.Inputs;
+            if (inputs != null)
+            {
+                for (var i = 0; i < inputs.Length; i++)
+                {
+                    if (inputs[i].SenderId == slot) return inputs[i].Payload ?? FrameSyncRpc.EmptyBytes;
+                }
+            }
+
+            return FrameSyncRpc.EmptyBytes;
+        }
+
+        private bool InputsEquivalent(FrameBundle a, FrameBundle b)
+        {
+            var slots = _options.MaxPlayers;
+            for (var s = 0; s < slots; s++)
+            {
+                var pa = PayloadOfSlot(a, s);
+                var pb = PayloadOfSlot(b, s);
+                if (pa.Length != pb.Length) return false;
+                for (var i = 0; i < pa.Length; i++)
+                {
+                    if (pa[i] != pb[i]) return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void ConfirmOrRollback(int frame, FrameBundle predicted, FrameBundle authority)
+        {
+            if (InputsEquivalent(predicted, authority))
+            {
+                _predictedHistory.Remove(frame);
+                RemoveSnapshotsUpTo(frame);
+                MaybeSendConfirmedProgress();
+                return;
+            }
+
+            if (LoadState == null || !_rollbackSnapshots.TryGetValue(frame, out var snapshot) || snapshot == null)
+            {
+                NetLog.Error($"[FrameSync] 预测不一致且缺少回滚快照 frame={frame}，无法回滚");
+                _frozen = true;
+                _isRollingBack = false;
+                OnResyncExhausted?.Invoke((int)FrameSyncAbortReason.ResyncExhausted);
+                return;
+            }
+
+            UpdateLastAuthorityInputs(authority);
+
+            var oldLocal = _localFrame;
+            _isRollingBack = true;
+            try
+            {
+                NetLog.Info($"[FrameSync] rollback frame={frame} local={oldLocal}");
+                LoadState(frame, snapshot);
+                _localFrame = frame;
+
+                // 清理被回滚区间（frame..oldLocal-1）的预测历史与快照（保留 snapshot[frame] 直到重放结束）
+                var toRemove = new List<int>();
+                foreach (var key in _predictedHistory.Keys)
+                {
+                    if (key >= frame) toRemove.Add(key);
+                }
+
+                for (var i = 0; i < toRemove.Count; i++) _predictedHistory.Remove(toRemove[i]);
+                RemoveSnapshotsAbove(frame);
+
+                OnRollback?.Invoke(frame);
+
+                // 用权威输入重放 frame（视为已确认帧）
+                ExecuteFrameWithBundle(frame, authority);
+
+                // 重新预测 frame+1 .. oldLocal-1：其他槽位取最新权威输入，自己的输入用 _ownInputByFrame
+                for (var g = frame + 1; g < oldLocal; g++)
+                {
+                    var b = BuildPredictedBundle(g);
+                    _predictedHistory[g] = b;
+                    ExecuteFrameWithBundle(g, b);
+                }
+
+                RemoveSnapshotsUpTo(frame);
+            }
+            finally
+            {
+                _isRollingBack = false;
+            }
+        }
+
+        private void MaybeSendConfirmedProgress()
+        {
+            if (_isCatchingUp || _isRollingBack) return;
+            if (_localFrame > _authorityLocalFrame) return;
+            SendHeartbeatIfDue(_localFrame);
+            TrySubmitCheckpoint(_localFrame);
+        }
+
+        private void RemoveSnapshotsUpTo(int frame)
+        {
+            List<int>? remove = null;
+            foreach (var key in _rollbackSnapshots.Keys)
+            {
+                if (key > frame) break;
+                if (remove == null) remove = new List<int>();
+                remove.Add(key);
+            }
+
+            if (remove == null) return;
+            for (var i = 0; i < remove.Count; i++) _rollbackSnapshots.Remove(remove[i]);
+        }
+
+        private void RemoveSnapshotsAbove(int frame)
+        {
+            List<int>? remove = null;
+            foreach (var key in _rollbackSnapshots.Keys)
+            {
+                if (key <= frame) continue;
+                if (remove == null) remove = new List<int>();
+                remove.Add(key);
+            }
+
+            if (remove == null) return;
+            for (var i = 0; i < remove.Count; i++) _rollbackSnapshots.Remove(remove[i]);
         }
 
         void IFrameSyncChannelSink.HandleRpcFrameHeartbeat(int serverFrame, int lastSeq)
         {
             if (_world == null || !_world.IsClient) return;
             if (serverFrame > _clientServerFrame) _clientServerFrame = serverFrame;
+        }
+
+        void IFrameSyncChannelSink.HandleRpcTimeAdjust(int expectedLocalFrame, int serverElapsedMs)
+        {
+            if (_world == null || !_world.IsClient) return;
+            if (_replay != null) return;
+            if (_options.TimeAdjustIntervalFrames <= 0) return;
+            if (_options.PredictionFrames > 0) return;
+            if (_phase != FrameSyncPhase.Running || _frozen || _isCatchingUp || _resumeActive) return;
+
+            // lag > 0：客户端落后（本地帧号小于服务端理论进度）→ 缩短帧间隔追赶；lag < 0：领先 → 拉长帧间隔。
+            var lag = expectedLocalFrame - _localFrame;
+            var tickMs = (double)_options.TickMs;
+            var window = Math.Max(1, _options.TimeAdjustIntervalFrames);
+            var adjusted = tickMs - (double)lag * tickMs / window;
+            var minMs = tickMs * 4.0 / 5.0;
+            var maxMs = tickMs * 4.0 / 3.0;
+            if (adjusted < minMs) adjusted = minMs;
+            else if (adjusted > maxMs) adjusted = maxMs;
+            _adjustedTickMs = adjusted;
         }
 
         void IFrameSyncChannelSink.HandleRpcPhaseChanged(byte phase)
@@ -1378,7 +1982,18 @@ namespace NetSync.FrameSync
                 var b = bundles[i];
                 if (_options.Policy == FrameSyncPolicy.Lockstep)
                 {
-                    if (b.Frame >= _localFrame) _pendingBundles[b.Frame] = b;
+                    if (b.Frame + 1 > _authorityLocalFrame) _authorityLocalFrame = b.Frame + 1;
+                    if (b.Frame < _localFrame)
+                    {
+                        if (IsPredictionActive && _predictedHistory.TryGetValue(b.Frame, out var predicted))
+                        {
+                            ConfirmOrRollback(b.Frame, predicted, b);
+                        }
+                    }
+                    else
+                    {
+                        _pendingBundles[b.Frame] = b;
+                    }
                 }
                 else
                 {
@@ -1405,6 +2020,9 @@ namespace NetSync.FrameSync
             _frozen = false;
             _isCatchingUp = false;
             _expectFullRestart = false;
+            _isRollingBack = false;
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
             _resumeActive = true;
             _awaitingResumeResponse = true;
             _resumeElapsedMs = 0;
@@ -1508,6 +2126,17 @@ namespace NetSync.FrameSync
             _resumeElapsedMs = 0;
             _deltaBundles.Clear();
             _accumMs = 0;
+            _adjustedTickMs = _options.TickMs;
+            _authorityLocalFrame = Math.Max(_authorityLocalFrame, _localFrame);
+            _predictedHistory.Clear();
+            _rollbackSnapshots.Clear();
+            _isRollingBack = false;
+            if (IsPredictionActive && CaptureState != null)
+            {
+                var snap = CaptureState(_localFrame);
+                if (snap != null) _rollbackSnapshots[_localFrame] = snap;
+            }
+
             SendHeartbeatNow();
             FlushPendingInputs();
         }

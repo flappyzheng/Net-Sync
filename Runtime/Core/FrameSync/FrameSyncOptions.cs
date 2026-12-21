@@ -31,6 +31,16 @@ namespace NetSync.FrameSync
         ProtocolError = 2,
     }
 
+    /// <summary>Lockstep 关帧时缺失参与者输入的补齐策略。</summary>
+    public enum FrameSyncMissingInputPolicy : byte
+    {
+        /// <summary>补空载荷（默认，保持与首版一致）。</summary>
+        Empty = 0,
+
+        /// <summary>沿用该参与者上一已关闭帧的输入（移动端丢包时角色不会突然停住；第一帧无历史仍补空）。</summary>
+        RepeatLast = 1,
+    }
+
     [Serializable]
     public struct FrameSyncOptions
     {
@@ -52,6 +62,15 @@ namespace NetSync.FrameSync
         public int MaxCatchUpStepsPerTick;
         public int MaxInputsPerFrame;
         public int MaxPendingClientInputs;
+
+        /// <summary>关帧缺输入补齐策略（Lockstep）。</summary>
+        public FrameSyncMissingInputPolicy MissingInputPolicy;
+
+        /// <summary>帧时钟对齐周期（帧）。默认 20（=1s @50ms）；0 关闭。启用后服务端按此周期下发 RpcTimeAdjust，客户端微调帧间隔收敛节拍。</summary>
+        public int TimeAdjustIntervalFrames;
+
+        /// <summary>Lockstep 客户端输入预测帧数（0=关闭，默认关闭）。&gt;0 需要业务提供 CaptureState/LoadState；要求 &lt;= WaitInputTimeoutFrames。</summary>
+        public int PredictionFrames;
 
         /// <summary>文档约定默认值。结构体默认零值在构造通道时也会归一化为这些默认值（Checksum/Checkpoint 间隔 0 表示关闭）。</summary>
         public static FrameSyncOptions Default
@@ -75,6 +94,9 @@ namespace NetSync.FrameSync
                     MaxCatchUpStepsPerTick = 4,
                     MaxInputsPerFrame = 64,
                     MaxPendingClientInputs = 32,
+                    MissingInputPolicy = FrameSyncMissingInputPolicy.Empty,
+                    TimeAdjustIntervalFrames = 20,
+                    PredictionFrames = 0,
                 };
             }
         }
@@ -127,6 +149,21 @@ namespace NetSync.FrameSync
             if (MaxCatchUpStepsPerTick < 1) throw new ArgumentException($"FrameSyncOptions.MaxCatchUpStepsPerTick 非法: {MaxCatchUpStepsPerTick}");
             if (MaxInputsPerFrame < 1) throw new ArgumentException($"FrameSyncOptions.MaxInputsPerFrame 非法: {MaxInputsPerFrame}");
             if (MaxPendingClientInputs < 1) throw new ArgumentException($"FrameSyncOptions.MaxPendingClientInputs 非法: {MaxPendingClientInputs}");
+            if (MissingInputPolicy != FrameSyncMissingInputPolicy.Empty && MissingInputPolicy != FrameSyncMissingInputPolicy.RepeatLast)
+            {
+                throw new ArgumentException($"FrameSyncOptions.MissingInputPolicy 非法: {MissingInputPolicy}");
+            }
+
+            if (TimeAdjustIntervalFrames < 0) throw new ArgumentException($"FrameSyncOptions.TimeAdjustIntervalFrames 非法: {TimeAdjustIntervalFrames}");
+            if (PredictionFrames < 0) throw new ArgumentException($"FrameSyncOptions.PredictionFrames 非法: {PredictionFrames}");
+            if (PredictionFrames > 0)
+            {
+                if (Policy != FrameSyncPolicy.Lockstep) throw new ArgumentException("FrameSyncOptions.PredictionFrames 仅支持 Lockstep 策略");
+                if (PredictionFrames > WaitInputTimeoutFrames)
+                {
+                    throw new ArgumentException($"FrameSyncOptions.PredictionFrames 非法: {PredictionFrames}（要求 <= WaitInputTimeoutFrames={WaitInputTimeoutFrames}，否则预测提交超出服务端输入窗口）");
+                }
+            }
         }
     }
 }

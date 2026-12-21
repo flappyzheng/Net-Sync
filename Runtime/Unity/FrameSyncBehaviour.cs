@@ -147,6 +147,12 @@ namespace NetSync
         }
 
         [ClientRpc]
+        public void RpcTimeAdjust(int expectedLocalFrame, int serverElapsedMs)
+        {
+            _sink?.HandleRpcTimeAdjust(expectedLocalFrame, serverElapsedMs);
+        }
+
+        [ClientRpc]
         public void RpcPhaseChanged(byte phase)
         {
             _sink?.HandleRpcPhaseChanged(phase);

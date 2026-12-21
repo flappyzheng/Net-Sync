@@ -171,6 +171,18 @@ namespace NetSync.FrameSync
             return false;
         }
 
+        /// <summary>当前缓存的全部检查点（按帧号升序拷贝），用于导出录像。</summary>
+        public List<KeyValuePair<int, byte[]>> GetCheckpoints()
+        {
+            var result = new List<KeyValuePair<int, byte[]>>(_checkpoints.Count);
+            foreach (var kv in _checkpoints)
+            {
+                result.Add(new KeyValuePair<int, byte[]>(kv.Key, CopyBytes(kv.Value)));
+            }
+
+            return result;
+        }
+
         public bool TryGetLatestCheckpointAtOrBefore(int frame, out int checkpointFrame, out byte[] state)
         {
             checkpointFrame = -1;

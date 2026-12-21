@@ -243,5 +243,62 @@ namespace NetSync.Determinism
             var root = Sqrt(oneMinus);
             return Atan2(root, new Fix64(raw));
         }
+
+        /// <summary>atan(x)，返回 (-PI/2, PI/2)。</summary>
+        public static Fix64 Atan(Fix64 x) => Atan2(x, Fix64.One);
+
+        /// <summary>asin(x)，输入自动钳制到 [-1, 1]，返回 [-PI/2, PI/2]。</summary>
+        public static Fix64 Asin(Fix64 x)
+        {
+            var raw = x.Raw;
+            if (raw > Fix64.OneRaw) raw = Fix64.OneRaw;
+            else if (raw < -Fix64.OneRaw) raw = -Fix64.OneRaw;
+            var v = new Fix64(raw);
+            var x2 = v * v;
+            var oneMinus = new Fix64(Fix64.OneRaw - x2.Raw);
+            if (oneMinus.Raw < 0) oneMinus = Fix64.Zero;
+            return Atan2(v, Sqrt(oneMinus));
+        }
+
+        /// <summary>tan(x) = sin(x)/cos(x)；cos(x) 为 0 时抛 DivideByZeroException。</summary>
+        public static Fix64 Tan(Fix64 x)
+        {
+            SinCos(x, out var sin, out var cos);
+            return sin / cos;
+        }
+
+        public static Fix64 Lerp(Fix64 a, Fix64 b, Fix64 t) => a + (b - a) * t;
+
+        public static Fix64 Clamp(Fix64 value, Fix64 min, Fix64 max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        public static Fix64 Clamp01(Fix64 value)
+        {
+            if (value < Fix64.Zero) return Fix64.Zero;
+            if (value > Fix64.One) return Fix64.One;
+            return value;
+        }
+
+        /// <summary>把 t 循环折返到 [0, length)（与 Unity Mathf.Repeat 语义一致）。</summary>
+        public static Fix64 Repeat(Fix64 t, Fix64 length)
+        {
+            if (length.Raw <= 0) throw new ArgumentOutOfRangeException(nameof(length), "FixedMath.Repeat length must be > 0");
+            var r = t % length;
+            if (r.Raw < 0) r += length;
+            if (r.Raw >= length.Raw) r = Fix64.Zero;
+            return r;
+        }
+
+        /// <summary>两角之间的最短有符号差（弧度，(-PI, PI]）。</summary>
+        public static Fix64 DeltaAngle(Fix64 current, Fix64 target)
+        {
+            var delta = Repeat(target - current, new Fix64(TwoPiRaw));
+            if (delta.Raw > PiRaw) delta -= new Fix64(TwoPiRaw);
+            return delta;
+        }
     }
 }

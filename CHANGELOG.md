@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- 帧时钟对齐：新增 `FrameSyncOptions.TimeAdjustIntervalFrames`（`Default` 为 20 = 1s@50ms，0 关闭）与 `RpcTimeAdjust(expectedLocalFrame, serverElapsedMs)`；客户端按 lag 微调帧间隔（clamp 0.8x~1.33x TickMs）平滑收敛节拍；暴露 `CurrentTickIntervalMs`。RollsRoyce `FrameSyncRunner` 已启用（Relay 20 帧）。
+- Lockstep 缺输入补齐：新增 `FrameSyncMissingInputPolicy`（`Empty` 默认 / `RepeatLast` 沿用该槽位上一已关闭帧输入，idle 空帧同样补齐）；补充关帧计时语义注释（`_closeWaitMs` 仅统计当前队首帧等待时间）。
+- 确定性数学扩展：新增 `FixVector2` / `FixVector3` / `FixQuaternion` / `FixMatrix3x3`；`FixedMath` 新增 `Atan/Asin/Tan/Lerp/Clamp/Clamp01/Repeat/DeltaAngle`；`DeterministicRandom` 新增 `State0/State1`、`GetState/SetState`、`Clone()`。
+- 分析器增强：`NetSyncUsageAnalyzer`（`NETSYNC101` SyncVar 禁网络实体引用、`NETSYNC102` RPC 参数/返回值禁网络实体引用、`NETSYNC103` `Runtime/Core` 禁 UnityEngine）；`DeterminismAnalyzer` NSD002 新增 `Math.PI`/`MathF.PI`，并新增 `MathToFixedCodeFixProvider` 自动把 `Math.*` 映射为 `FixedMath.*`（IDE CodeFix）。
+- Lockstep 可选预测回滚：`FrameSyncOptions.PredictionFrames`（默认 0 关闭，需业务 `CaptureState/LoadState`，要求 `PredictionFrames <= WaitInputTimeoutFrames`）：客户端预测至多 N 帧，权威 bundle 到达逐槽位比对载荷；一致确认，不一致 `OnRollback(frame)` → `LoadState(frame)` → 权威帧重放 + 后续帧重预测；新增 `IsRollingBack` / `AuthorityLocalFrame` / `OnRollback`。
+- 录像/回放：新增 `FrameSyncReplay` / `FrameSyncReplaySnapshot` 与 `FrameSyncCodec` 级编解码（`Encode/Decode`）、服务端 `CreateReplay(endFrame?, snapshots?)`、任意端 `StartReplay / StepReplay / SeekReplay / StopReplay / IsReplay / ReplayEndFrame`（向后跳依赖 `<= target` 的快照 + `LoadState`）。
+- `Tools/NetSyncVerify`：新增帧时钟对齐、RepeatLast、预测确认/回滚、录像回放/跳帧、向量/四元数/矩阵/随机状态、NETSYNC101~103 与 NSD002 CodeFix 用例，合计 530 项通过；重新构建 `Analyzer/NetSync.SourceGenerator.dll` 与 `Analyzer/NetSync.Determinism.Analyzer.dll`。
+
 ## 1.1.0
 - 帧同步框架 `NetSync.FrameSync`（纯 C# Core，Unity/无缝托管服务端共用）：
   - `FrameSyncOptions`（Relay / Lockstep 策略、TickMs 校验 `[16,100]` 且 `1000 % TickMs == 0`、默认值见 `FrameSyncOptions.Default`）

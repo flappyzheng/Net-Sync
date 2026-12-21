@@ -64,6 +64,7 @@ namespace NetSync.Determinism.Analyzer
                 start.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
                 start.RegisterOperationAction(AnalyzeObjectCreation, OperationKind.ObjectCreation);
                 start.RegisterOperationAction(AnalyzePropertyReference, OperationKind.PropertyReference);
+                start.RegisterOperationAction(AnalyzeFieldReference, OperationKind.FieldReference);
                 start.RegisterOperationAction(AnalyzeForEach, OperationKind.Loop);
                 start.RegisterSyntaxNodeAction(AnalyzeUnsafeSyntax, SyntaxKind.UnsafeStatement, SyntaxKind.PointerType, SyntaxKind.StackAllocArrayCreationExpression, SyntaxKind.FunctionPointerType);
                 start.RegisterSyntaxNodeAction(AnalyzeAttribute, SyntaxKind.Attribute);
@@ -260,6 +261,7 @@ namespace NetSync.Determinism.Analyzer
                 || (fullType == "System.DateTimeOffset" && (prop.Name == "Now" || prop.Name == "UtcNow"))
                 || (fullType == "System.Environment" && prop.Name.StartsWith("TickCount", StringComparison.Ordinal))
                 || (fullType == "System.Random" && prop.Name == "Shared")
+                || ((fullType == "System.Math" || fullType == "System.MathF") && prop.Name == "PI")
                 || fullType == "System.Diagnostics.Stopwatch"
                 || IsSystemThreading(ns))
             {
@@ -274,6 +276,20 @@ namespace NetSync.Determinism.Analyzer
                 {
                     context.ReportDiagnostic(Diagnostic.Create(Nsd004, reference.Syntax.GetLocation(), fullType));
                 }
+            }
+        }
+
+        private static void AnalyzeFieldReference(OperationAnalysisContext context)
+        {
+            var reference = (IFieldReferenceOperation)context.Operation;
+            var field = reference.Field;
+            var container = field.ContainingType;
+            if (container == null) return;
+            var fullType = container.ToDisplayString();
+            // NSD002：Math.PI / MathF.PI 是常量字段而非属性
+            if ((fullType == "System.Math" || fullType == "System.MathF") && field.Name == "PI")
+            {
+                context.ReportDiagnostic(Diagnostic.Create(Nsd002, reference.Syntax.GetLocation(), fullType + "." + field.Name));
             }
         }
 
