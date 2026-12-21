@@ -87,6 +87,7 @@ namespace NetSync.FrameSync
         private static void WriteBlob(NetWriter w, byte[]? data)
         {
             var len = data != null ? data.Length : 0;
+            if (len > MaxBlobBytes) throw new InvalidOperationException($"FrameSyncReplay: blob too large {len} > {MaxBlobBytes}");
             w.WriteInt(len);
             if (len > 0) w.WriteBytes(data!, 0, len);
         }
@@ -94,10 +95,12 @@ namespace NetSync.FrameSync
         private static byte[] ReadBlob(NetReader r)
         {
             var len = r.ReadInt();
-            if (len < 0 || len > FrameSyncRpc.MaxPayloadBytes * 8) throw new FormatException("FrameSyncReplay: invalid blob length " + len);
+            if (len < 0 || len > MaxBlobBytes) throw new FormatException("FrameSyncReplay: invalid blob length " + len);
             if (len == 0) return Array.Empty<byte>();
             var data = r.ReadRawBytes(len);
             return data;
         }
+
+        internal const int MaxBlobBytes = FrameSyncRpc.MaxPayloadBytes * 8;
     }
 }

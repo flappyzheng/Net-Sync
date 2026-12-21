@@ -81,7 +81,7 @@ namespace NetSync.Determinism
                 a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
         }
 
-        /// <summary>用四元数旋转向量（假定 q 为单位四元数；非单位时自动归一化保护）。</summary>
+        /// <summary>用四元数旋转向量（调用方需保证 q 为单位四元数；非单位四元数结果不准确）。</summary>
         public static FixVector3 Rotate(FixQuaternion q, FixVector3 v)
         {
             var x = q.X;

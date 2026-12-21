@@ -321,6 +321,10 @@ namespace NetSync.FrameSync
             _ownInputByFrame.Clear();
             Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
             _isRollingBack = false;
+            _predictionHookWarned = false;
+            _replay = null;
+            _replayBundles.Clear();
+            _replaySnapshots.Clear();
             _reportedMismatches.Clear();
             _log.Reset(startFrame);
             for (var i = 0; i < _slots.Length; i++)
@@ -396,6 +400,7 @@ namespace NetSync.FrameSync
             _ownInputByFrame.Clear();
             Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
             _isRollingBack = false;
+            _predictionHookWarned = false;
             _replay = null;
             _replayBundles.Clear();
             _replaySnapshots.Clear();
@@ -625,8 +630,8 @@ namespace NetSync.FrameSync
             }
 
             if (snapshotFrame < 0 || snapshotState == null || LoadState == null) return false;
-            LoadState(snapshotFrame, CopyBytes(snapshotState));
             _localFrame = snapshotFrame;
+            LoadState(snapshotFrame, CopyBytes(snapshotState));
             while (_localFrame < targetFrame)
             {
                 if (!StepReplay()) return false;
@@ -783,7 +788,6 @@ namespace NetSync.FrameSync
         private bool CanPredict(int frame)
         {
             if (!IsPredictionActive) return false;
-            if (_predictionHookWarned) return false;
             if (!_matchStarted || _frozen || _isCatchingUp || _resumeActive) return false;
             if (frame < _authorityLocalFrame) return false; // 已关闭帧应以权威 bundle 为准（缺失则等待补帧）
             return frame < _authorityLocalFrame + _options.PredictionFrames;
@@ -791,6 +795,13 @@ namespace NetSync.FrameSync
 
         private void ExecutePredictedFrame(int frame)
         {
+            // 兜底：中途才注入 CaptureState/LoadState、或此前状态未覆盖时，预测前先落一份 S(frame) 快照
+            if (CaptureState != null && !_rollbackSnapshots.ContainsKey(frame))
+            {
+                var initial = CaptureState(frame);
+                if (initial != null) _rollbackSnapshots[frame] = CopyBytes(initial);
+            }
+
             var bundle = BuildPredictedBundle(frame);
             _predictedHistory[frame] = bundle;
             ExecuteFrameWithBundle(frame, bundle);
@@ -801,12 +812,18 @@ namespace NetSync.FrameSync
             if (_options.Policy == FrameSyncPolicy.Lockstep)
             {
                 FrameBundle bundle;
+                var fromAuthority = true;
                 if (_deltaBundles.TryGetValue(frame, out var db)) bundle = db;
                 else if (_pendingBundles.TryGetValue(frame, out var pb)) bundle = pb;
-                else bundle = new FrameBundle { Frame = frame, Inputs = Array.Empty<FrameInput>() };
+                else
+                {
+                    bundle = new FrameBundle { Frame = frame, Inputs = Array.Empty<FrameInput>() };
+                    fromAuthority = false;
+                }
 
                 _deltaBundles.Remove(frame);
                 _pendingBundles.Remove(frame);
+                if (fromAuthority && IsPredictionActive) UpdateLastAuthorityInputs(bundle);
                 ExecuteFrameWithBundle(frame, bundle);
                 return;
             }
@@ -835,13 +852,13 @@ namespace NetSync.FrameSync
             // step 4: 回调返回后才推进 LocalFrame
             _localFrame = frame + 1;
 
-            // 预测模式：记录回滚快照 S(LocalFrame)
+            // 预测模式：记录回滚快照 S(LocalFrame)（拷贝一份，避免业务复用 CaptureState 缓冲区导致历史快照被覆盖）
             if (IsPredictionActive && !_isCatchingUp && CaptureState != null)
             {
                 var snap = CaptureState(_localFrame);
                 if (snap != null)
                 {
-                    _rollbackSnapshots[_localFrame] = snap;
+                    _rollbackSnapshots[_localFrame] = CopyBytes(snap);
                 }
             }
 
@@ -946,7 +963,8 @@ namespace NetSync.FrameSync
                         byte[] filler = FrameSyncRpc.EmptyBytes;
                         if (repeatLast && s < _lastClosedPayloads.Length && _lastClosedPayloads[s] != null && _lastClosedPayloads[s]!.Length > 0)
                         {
-                            filler = CopyBytes(_lastClosedPayloads[s]);
+                            // 历史载荷按不可变字节数组使用（只读共享，避免每帧重复拷贝产生 GC）
+                            filler = _lastClosedPayloads[s]!;
                         }
 
                         bundleInputs.Add(new FrameInput
@@ -982,12 +1000,35 @@ namespace NetSync.FrameSync
         private void RememberClosedInputs(List<FrameInput> bundleInputs)
         {
             if (_options.MissingInputPolicy != FrameSyncMissingInputPolicy.RepeatLast) return;
-            Array.Clear(_lastClosedPayloads, 0, _lastClosedPayloads.Length);
-            for (var i = 0; i < bundleInputs.Count; i++)
+            // 复用已有历史缓冲：载荷未变化时不分配；槽位未出现在本帧时清空
+            for (var s = 0; s < _lastClosedPayloads.Length; s++)
             {
-                var input = bundleInputs[i];
-                if (input.SenderId < 0 || input.SenderId >= _lastClosedPayloads.Length) continue;
-                _lastClosedPayloads[input.SenderId] = input.Payload != null && input.Payload.Length > 0 ? CopyBytes(input.Payload) : FrameSyncRpc.EmptyBytes;
+                byte[]? payload = null;
+                var present = false;
+                for (var i = 0; i < bundleInputs.Count; i++)
+                {
+                    var input = bundleInputs[i];
+                    if (input.SenderId != s) continue;
+                    present = true;
+                    payload = input.Payload;
+                    break;
+                }
+
+                if (!present)
+                {
+                    _lastClosedPayloads[s] = null;
+                    continue;
+                }
+
+                if (payload == null || payload.Length == 0)
+                {
+                    _lastClosedPayloads[s] = FrameSyncRpc.EmptyBytes;
+                    continue;
+                }
+
+                var existing = _lastClosedPayloads[s];
+                if (existing != null && existing.Length == payload.Length && BytesEqual(existing, payload)) continue;
+                _lastClosedPayloads[s] = CopyBytes(payload);
             }
         }
 
@@ -1293,8 +1334,12 @@ namespace NetSync.FrameSync
                 return;
             }
 
-            _ownInputByFrame[targetFrame] = CopyBytes(payload);
-            TrimOwnInputs();
+            if (_options.PredictionFrames > 0)
+            {
+                _ownInputByFrame[targetFrame] = CopyBytes(payload);
+                TrimOwnInputs();
+            }
+
             SendCmd(FrameSyncRpc.CmdSubmitInputForFrame, targetFrame, payload);
         }
 
@@ -1601,6 +1646,7 @@ namespace NetSync.FrameSync
             _ownInputByFrame.Clear();
             Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
             _isRollingBack = false;
+            _predictionHookWarned = false;
             _pendingBundles.Clear();
             _deltaBundles.Clear();
             _relayBuffer.Clear();
@@ -1629,7 +1675,7 @@ namespace NetSync.FrameSync
                 if (IsPredictionActive && CaptureState != null)
                 {
                     var initial = CaptureState(_localFrame);
-                    if (initial != null) _rollbackSnapshots[_localFrame] = initial;
+                    if (initial != null) _rollbackSnapshots[_localFrame] = CopyBytes(initial);
                 }
 
                 FlushPendingInputs();
@@ -1715,12 +1761,13 @@ namespace NetSync.FrameSync
                 }
 
                 if (payload == null) continue;
+                // 载荷均为通道内部拷贝且按不可变使用，这里共享引用避免预测帧每槽位重复分配
                 inputs.Add(new FrameInput
                 {
                     Seq = 0,
                     Frame = frame,
                     SenderId = s,
-                    Payload = CopyBytes(payload),
+                    Payload = payload,
                 });
             }
 
@@ -1729,15 +1776,52 @@ namespace NetSync.FrameSync
 
         private void UpdateLastAuthorityInputs(FrameBundle authority)
         {
-            Array.Clear(_lastAuthorityInputs, 0, _lastAuthorityInputs.Length);
+            if (!IsPredictionActive) return;
             var inputs = authority.Inputs;
-            if (inputs == null) return;
-            for (var i = 0; i < inputs.Length; i++)
+            // 复用已有缓冲：内容未变时不重新分配，避免预测模式下每帧拷贝产生 GC
+            for (var s = 0; s < _lastAuthorityInputs.Length; s++)
             {
-                var input = inputs[i];
-                if (input.SenderId < 0 || input.SenderId >= _lastAuthorityInputs.Length) continue;
-                _lastAuthorityInputs[input.SenderId] = CopyBytes(input.Payload);
+                byte[]? incoming = null;
+                var present = false;
+                if (inputs != null)
+                {
+                    for (var i = 0; i < inputs.Length; i++)
+                    {
+                        if (inputs[i].SenderId != s) continue;
+                        present = true;
+                        incoming = inputs[i].Payload;
+                        break;
+                    }
+                }
+
+                if (!present)
+                {
+                    _lastAuthorityInputs[s] = null;
+                    continue;
+                }
+
+                if (incoming == null || incoming.Length == 0)
+                {
+                    _lastAuthorityInputs[s] = FrameSyncRpc.EmptyBytes;
+                    continue;
+                }
+
+                var existing = _lastAuthorityInputs[s];
+                if (existing != null && existing.Length == incoming.Length && BytesEqual(existing, incoming)) continue;
+                _lastAuthorityInputs[s] = CopyBytes(incoming);
             }
+        }
+
+        private static bool BytesEqual(byte[] a, byte[] b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a.Length != b.Length) return false;
+            for (var i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+
+            return true;
         }
 
         private byte[] PayloadOfSlot(FrameBundle bundle, int slot)
@@ -1775,6 +1859,7 @@ namespace NetSync.FrameSync
         {
             if (InputsEquivalent(predicted, authority))
             {
+                UpdateLastAuthorityInputs(authority);
                 _predictedHistory.Remove(frame);
                 RemoveSnapshotsUpTo(frame);
                 MaybeSendConfirmedProgress();
@@ -1829,6 +1914,8 @@ namespace NetSync.FrameSync
             {
                 _isRollingBack = false;
             }
+
+            MaybeSendConfirmedProgress();
         }
 
         private void MaybeSendConfirmedProgress()
@@ -1845,6 +1932,8 @@ namespace NetSync.FrameSync
             foreach (var key in _rollbackSnapshots.Keys)
             {
                 if (key > frame) break;
+                // 仍有未确认预测帧需要该快照（乱序权威 bundle 容错）：保留，等该帧确认/回滚后再清
+                if (_predictedHistory.ContainsKey(key)) continue;
                 if (remove == null) remove = new List<int>();
                 remove.Add(key);
             }
@@ -2077,6 +2166,8 @@ namespace NetSync.FrameSync
         {
             _isCatchingUp = true;
             var to = _resumeToFrame;
+            var hasLastLockstepBundle = false;
+            FrameBundle lastLockstepBundle = default;
             while (_localFrame < to)
             {
                 var f = _localFrame;
@@ -2099,6 +2190,8 @@ namespace NetSync.FrameSync
 
                 if (_options.Policy == FrameSyncPolicy.Lockstep)
                 {
+                    hasLastLockstepBundle = true;
+                    lastLockstepBundle = bundle;
                     OnFrameBundle?.Invoke(bundle);
                 }
                 else
@@ -2112,6 +2205,7 @@ namespace NetSync.FrameSync
             }
 
             _isCatchingUp = false;
+            if (hasLastLockstepBundle && IsPredictionActive) UpdateLastAuthorityInputs(lastLockstepBundle);
             CompleteResume();
         }
 
@@ -2134,7 +2228,7 @@ namespace NetSync.FrameSync
             if (IsPredictionActive && CaptureState != null)
             {
                 var snap = CaptureState(_localFrame);
-                if (snap != null) _rollbackSnapshots[_localFrame] = snap;
+                if (snap != null) _rollbackSnapshots[_localFrame] = CopyBytes(snap);
             }
 
             SendHeartbeatNow();

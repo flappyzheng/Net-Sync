@@ -1,16 +1,29 @@
 # Changelog
 
+## 1.2.2
+- 预测回滚修复：
+  - `_lastAuthorityInputs` 在权威 bundle 确认/正常执行/追帧后都会更新（此前只在预测不一致回滚分支更新，导致其他槽位输入变化时反复无谓回滚）；载荷未变化时复用原缓冲，零分配。
+  - `_predictionHookWarned` 仅用于每局提示，不再作为永久禁用开关；`StartMatch` / `ResetForNewMatch` / `ApplyStart` 复位。中途注入 `CaptureState/LoadState` 可自动启用预测，并在预测前自动补种初始快照。
+  - `CaptureState` 返回值入库前拷贝，避免业务复用缓冲区导致历史回滚快照被覆盖。
+  - `RemoveSnapshotsUpTo` 保留仍被未确认预测帧引用的快照，乱序权威 bundle 到达不会误删快照触发 `ResyncExhausted`。
+  - 回滚结束后补发 `MaybeSendConfirmedProgress`（补心跳/检查点）。
+  - `StartMatch` 清理回放状态，回放后复用同一通道可正常开局。
+- 性能优化：RepeatLast 历史载荷/补齐 filler 复用缓冲（无每帧拷贝）；预测 bundle 共享不可变载荷；`PredictionFrames=0` 时 Lockstep 提交不再维护 `_ownInputByFrame` 拷贝。
+- 健壮性：`FrameSyncCodec.DecodeBundles/DecodeInputs` 增加 count 不超过剩余字节的长度校验；`FrameSyncReplay` Encode/Decode 统一 blob 上限；`FixQuaternion.Rotate` 文档修正；`NETSYNC103` 兼容 `Net-Sync` 仓库目录名。
+- NSD002 `MathToFixedCodeFixProvider`：仅在与 `FixedMath` 兼容的实参/上下文提供修复（拒绝 `float/double/decimal` 实参及 `double/float/int` 结果上下文），避免生成编译不过的代码；单测增加修复后可编译校验。
+- `Tools/NetSyncVerify`：新增多槽位权威输入更新、中途注入钩子、共享 CaptureState 缓冲、乱序权威帧快照保留、`StartMatch` 清回放、Codec 恶意 count、CodeFix 兼容性/编译校验等用例，合计 573 项通过；重新构建两个 Analyzer DLL。
+
 ## 1.2.1
 - 修复 `NETSYNC103` 误报：`Runtime/Core` 判定收紧为 NetSync 包自身（本地 `NetSync/Runtime/Core`、UPM `PackageCache/com.netsync.framework@*/Runtime/Core` 或包内相对路径 `Runtime/Core/`），不再误伤业务工程里同名的第三方目录（如 `Assets/Plugins/FancyScrollView/Sources/Runtime/Core/`）；重新构建并发布两个 Analyzer DLL。
 
-## Unreleased
+## 1.2.0
 - 帧时钟对齐：新增 `FrameSyncOptions.TimeAdjustIntervalFrames`（`Default` 为 20 = 1s@50ms，0 关闭）与 `RpcTimeAdjust(expectedLocalFrame, serverElapsedMs)`；客户端按 lag 微调帧间隔（clamp 0.8x~1.33x TickMs）平滑收敛节拍；暴露 `CurrentTickIntervalMs`。RollsRoyce `FrameSyncRunner` 已启用（Relay 20 帧）。
 - Lockstep 缺输入补齐：新增 `FrameSyncMissingInputPolicy`（`Empty` 默认 / `RepeatLast` 沿用该槽位上一已关闭帧输入，idle 空帧同样补齐）；补充关帧计时语义注释（`_closeWaitMs` 仅统计当前队首帧等待时间）。
 - 确定性数学扩展：新增 `FixVector2` / `FixVector3` / `FixQuaternion` / `FixMatrix3x3`；`FixedMath` 新增 `Atan/Asin/Tan/Lerp/Clamp/Clamp01/Repeat/DeltaAngle`；`DeterministicRandom` 新增 `State0/State1`、`GetState/SetState`、`Clone()`。
 - 分析器增强：`NetSyncUsageAnalyzer`（`NETSYNC101` SyncVar 禁网络实体引用、`NETSYNC102` RPC 参数/返回值禁网络实体引用、`NETSYNC103` `Runtime/Core` 禁 UnityEngine）；`DeterminismAnalyzer` NSD002 新增 `Math.PI`/`MathF.PI`，并新增 `MathToFixedCodeFixProvider` 自动把 `Math.*` 映射为 `FixedMath.*`（IDE CodeFix）。
 - Lockstep 可选预测回滚：`FrameSyncOptions.PredictionFrames`（默认 0 关闭，需业务 `CaptureState/LoadState`，要求 `PredictionFrames <= WaitInputTimeoutFrames`）：客户端预测至多 N 帧，权威 bundle 到达逐槽位比对载荷；一致确认，不一致 `OnRollback(frame)` → `LoadState(frame)` → 权威帧重放 + 后续帧重预测；新增 `IsRollingBack` / `AuthorityLocalFrame` / `OnRollback`。
 - 录像/回放：新增 `FrameSyncReplay` / `FrameSyncReplaySnapshot` 与 `FrameSyncCodec` 级编解码（`Encode/Decode`）、服务端 `CreateReplay(endFrame?, snapshots?)`、任意端 `StartReplay / StepReplay / SeekReplay / StopReplay / IsReplay / ReplayEndFrame`（向后跳依赖 `<= target` 的快照 + `LoadState`）。
-- `Tools/NetSyncVerify`：新增帧时钟对齐、RepeatLast、预测确认/回滚、录像回放/跳帧、向量/四元数/矩阵/随机状态、NETSYNC101~103 与 NSD002 CodeFix 用例，合计 532 项通过；重新构建 `Analyzer/NetSync.SourceGenerator.dll` 与 `Analyzer/NetSync.Determinism.Analyzer.dll`。
+- `Tools/NetSyncVerify`：新增帧时钟对齐、RepeatLast、预测确认/回滚、录像回放/跳帧、向量/四元数/矩阵/随机状态、NETSYNC101~103 与 NSD002 CodeFix 用例，合计 530 项通过；重新构建 `Analyzer/NetSync.SourceGenerator.dll` 与 `Analyzer/NetSync.Determinism.Analyzer.dll`。
 
 ## 1.1.0
 - 帧同步框架 `NetSync.FrameSync`（纯 C# Core，Unity/无缝托管服务端共用）：

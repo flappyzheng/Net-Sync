@@ -309,7 +309,7 @@ NetSync/
 ```bash
 cd RollsRoyceClient/Tools/NetSyncVerify
 dotnet run -c Release
-# NetSync verify: 532 passed, 0 failed
+# NetSync verify: 573 passed, 0 failed
 #[perf] steady state 2000 ticks (server+client) allocated=0 bytes
 #[perf] FrameSync steady state client ticks allocated=0 bytes
 ```

@@ -89,7 +89,7 @@ namespace NetSync.SourceGenerator
         {
             var field = (IFieldSymbol)context.Symbol;
             if (field.IsImplicitlyDeclared || field.IsStatic) return;
-            if (!HasAttribute(field, "NetSync.SyncVarAttribute", "SyncVar")) return;
+            if (!HasAttribute(field, "NetSync.SyncVarAttribute")) return;
 
             var banned = FindBannedType(field.Type, 0);
             if (banned == null) return;
@@ -151,7 +151,7 @@ namespace NetSync.SourceGenerator
             return null;
         }
 
-        private static bool HasAttribute(ISymbol symbol, string fullName, string simpleName)
+        private static bool HasAttribute(ISymbol symbol, string fullName)
         {
             foreach (var attr in symbol.GetAttributes())
             {
@@ -259,6 +259,7 @@ namespace NetSync.SourceGenerator
         {
             if (normalizedPath.StartsWith("Runtime/Core/", StringComparison.OrdinalIgnoreCase)) return true;
             if (normalizedPath.IndexOf("/NetSync/Runtime/Core/", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (normalizedPath.IndexOf("/Net-Sync/Runtime/Core/", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (normalizedPath.IndexOf("com.netsync.framework", StringComparison.OrdinalIgnoreCase) >= 0
                 && normalizedPath.IndexOf("/Runtime/Core/", StringComparison.OrdinalIgnoreCase) >= 0)
             {

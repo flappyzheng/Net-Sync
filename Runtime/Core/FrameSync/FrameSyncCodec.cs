@@ -36,6 +36,7 @@ namespace NetSync.FrameSync
             var r = new NetReader(blob);
             var count = r.ReadInt();
             if (count <= 0) return Array.Empty<FrameInput>();
+            if (count > r.Remaining / 12) throw new InvalidOperationException("FrameSyncCodec: input count exceeds payload length");
             var result = new FrameInput[count];
             for (var i = 0; i < count; i++)
             {
@@ -82,12 +83,14 @@ namespace NetSync.FrameSync
             var r = new NetReader(blob);
             var count = r.ReadInt();
             if (count <= 0) return Array.Empty<FrameBundle>();
+            if (count > r.Remaining / 8) throw new InvalidOperationException("FrameSyncCodec: bundle count exceeds payload length");
             var result = new FrameBundle[count];
             for (var i = 0; i < count; i++)
             {
                 var frame = r.ReadInt();
                 var inputCount = r.ReadInt();
                 if (inputCount < 0) throw new InvalidOperationException("FrameSyncCodec: negative input count");
+                if (inputCount > r.Remaining / 12) throw new InvalidOperationException("FrameSyncCodec: input count exceeds payload length");
                 var inputs = inputCount == 0 ? Array.Empty<FrameInput>() : new FrameInput[inputCount];
                 for (var k = 0; k < inputCount; k++)
                 {
