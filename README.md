@@ -277,7 +277,7 @@ var str = a.ToFixed2String();               // 半数远离零
 |---|---|---|
 | NETSYNC101 | Error | `[SyncVar]` 字段类型不得引用网络实体（`NetworkBehaviour` / `NetworkIdentity` / `UnityEngine.Object` / `GameObject` / `Component` / `MonoBehaviour` / `Transform` / `ScriptableObject`，含集合泛型实参与数组元素） |
 | NETSYNC102 | Error | `[Command]` / `[ClientRpc]` / `[TargetRpc]` 方法参数或返回值不得引用上述网络实体 |
-| NETSYNC103 | Error | `Runtime/Core/` 目录下的纯 C# 源码禁止引用 `UnityEngine`（`using UnityEngine*` 或 `UnityEngine.*` 类型） |
+| NETSYNC103 | Error | NetSync 包自身 `Runtime/Core/` 目录下的纯 C# 源码禁止引用 `UnityEngine`（`using UnityEngine*` 或 `UnityEngine.*` 类型；不匹配业务工程里其它同名 `Runtime/Core` 目录） |
 
 ## 目录结构
 
@@ -309,7 +309,7 @@ NetSync/
 ```bash
 cd RollsRoyceClient/Tools/NetSyncVerify
 dotnet run -c Release
-# NetSync verify: 530 passed, 0 failed
+# NetSync verify: 532 passed, 0 failed
 #[perf] steady state 2000 ticks (server+client) allocated=0 bytes
 #[perf] FrameSync steady state client ticks allocated=0 bytes
 ```

@@ -218,13 +218,8 @@ namespace NetSync.SourceGenerator
         private static void AnalyzeCoreModel(SemanticModelAnalysisContext context)
         {
             var tree = context.SemanticModel.SyntaxTree;
-            var path = tree.FilePath ?? string.Empty;
-            var normalized = path.Replace('\\', '/');
-            if (normalized.IndexOf("/Runtime/Core/", StringComparison.OrdinalIgnoreCase) < 0
-                && !normalized.StartsWith("Runtime/Core/", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
+            var path = (tree.FilePath ?? string.Empty).Replace('\\', '/');
+            if (!IsNetSyncCorePath(path)) return;
 
             var root = tree.GetRoot(context.CancellationToken);
             var model = context.SemanticModel;
@@ -254,6 +249,23 @@ namespace NetSync.SourceGenerator
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// 仅命中 NetSync 包自身的 Runtime/Core（本地仓库 ../NetSync/Runtime/Core、UPM PackageCache com.netsync.framework@*、或包内相对路径），
+        /// 避免误伤业务工程里同名的 Assets/.../Runtime/Core 目录（如第三方插件）。
+        /// </summary>
+        private static bool IsNetSyncCorePath(string normalizedPath)
+        {
+            if (normalizedPath.StartsWith("Runtime/Core/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (normalizedPath.IndexOf("/NetSync/Runtime/Core/", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (normalizedPath.IndexOf("com.netsync.framework", StringComparison.OrdinalIgnoreCase) >= 0
+                && normalizedPath.IndexOf("/Runtime/Core/", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return false;
         }
     }
 }
