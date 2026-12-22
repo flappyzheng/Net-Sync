@@ -425,7 +425,9 @@ namespace NetSync
                 for (var b = 0; b < obj.Behaviours.Count; b++)
                 {
                     var beh = obj.Behaviours[b];
-                    if (beh.LastSentBytes == null) CaptureBaseline(beh);
+                    // 必须序列化当前字段值：服务端空闲多局（0 连接）期间 SyncVar 变化不会进入 FlushSyncVars，
+                    // 直接沿用 LastSentBytes 会把上一局残留状态（如 BattleOver=true）发给新连接。
+                    CaptureBaseline(beh);
                     SendToConnection(conn, BuildSyncState(obj, b, beh.LastSentBytes!));
                 }
             }
