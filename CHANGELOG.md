@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+- 新增 `NetSync.FrameSync` 业务无关诊断工具（`Runtime/Core/FrameSync/FrameSyncSnapshot.cs`）：
+  - `FrameSyncSnapshot`：字段级确定性状态快照容器（`Frame` / `Hash` / `Paths` / `Values`），支持 `ToText`、`ToCompactText`、`Encode` / `TryDecode`；
+  - `FrameSyncSnapshot.Diff(server, local, maxLines)`：两份同帧快照按路径 Ordinal 归并输出字段级差异（缺失字段输出 `<absent>`），`FrameSyncSnapshotDiff.ToInlineSummary()` 生成日志内联摘要；
+  - `FrameSyncSnapshotRing`：固定容量环形缓存，按帧回查最近快照；
+  - `FrameSyncCheckpointCodec`：通用检查点信封（`frame + stateHash + 业务 payload`），业务可放完整状态或重放种子（StartPayload）。
+- 通用层不依赖具体业务状态类型；RollsRoyce 战斗层 `BattleFrameDiagnostics` 仅保留 `BattleRoom` 字段抽取/确定性重放，快照容器、diff、环形缓存、检查点编解码统一引用本仓库实现。
+- `Tools/NetSyncVerify`：新增快照编解码/字段级 diff/环形缓存/检查点信封用例，合计 591 项通过。
+
 ## 1.2.2
 - 预测回滚修复：
   - `_lastAuthorityInputs` 在权威 bundle 确认/正常执行/追帧后都会更新（此前只在预测不一致回滚分支更新，导致其他槽位输入变化时反复无谓回滚）；载荷未变化时复用原缓冲，零分配。
