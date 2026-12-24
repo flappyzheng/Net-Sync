@@ -77,6 +77,12 @@ namespace NetSync
             set => _webSocketPath = value;
         }
 
+        /// <summary>
+        /// 外部注入的传输层（如 Fantasy Room 通道）：非空时 StartClient 直接使用它，不再创建内置 Transport。
+        /// StartHost / StartServer 仍走 CreateTransport。
+        /// </summary>
+        public INetTransport? ExternalTransport { get; set; }
+
         private INetTransport CreateTransport()
         {
             switch (_transportKind)
@@ -148,7 +154,7 @@ namespace NetSync
         public void StartClient()
         {
             PrepareWorld();
-            _transport = CreateTransport();
+            _transport = ExternalTransport ?? CreateTransport();
             World!.StartClient(_transport, _address, _port);
             RegisterSceneObjects();
         }
