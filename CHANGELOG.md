@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+- 修复：新连接同步时始终按当前字段值重新捕获基线，避免空闲期残留状态发给新连接。
+- 补正 `package.json` 版本号（此前 v1.3.1 tag 漏改 `version`，Unity 包面板仍显示 1.3.0）。
+
 ## 1.3.0
 - 新增 `NetSync.FrameSync` 业务无关诊断工具（`Runtime/Core/FrameSync/FrameSyncSnapshot.cs`）：
   - `FrameSyncSnapshot`：字段级确定性状态快照容器（`Frame` / `Hash` / `Paths` / `Values`），支持 `ToText`、`ToCompactText`、`Encode` / `TryDecode`；
