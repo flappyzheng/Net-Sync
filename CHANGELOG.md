@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3
+- `FrameSyncRpcEndpoint` 支持“外部承载模式”：新增无参构造、`AttachSink`、`Channel`、`Update(float)` 并实现 `IFrameSyncBehaviourHost`，可作为 `FrameSyncChannel` 的 `rpcTarget` 给纯 .NET 服务端复用（RollsRoyce BattleServer 的 `FrameSyncHostBehaviour` 副本已删除，统一使用本类型）。
+- 保持与 Unity `FrameSyncBehaviour` 相同的方法表（补全 `RpcTimeAdjust`），固定按方法名+签名排序的 RPC ID 两端一致。
+- 验证工程迁入本仓库 `Tests~/NetSyncVerify`（`dotnet run -c Release`，575 项核心用例）；业务帧同步重连用例保留在 RollsRoyceClient 的 `Tools/NetSyncVerify`。
+
 ## 1.3.1
 - 修复：新连接同步时始终按当前字段值重新捕获基线，避免空闲期残留状态发给新连接。
 - 补正 `package.json` 版本号（此前 v1.3.1 tag 漏改 `version`，Unity 包面板仍显示 1.3.0）。

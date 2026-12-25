@@ -44,7 +44,7 @@
 - [ ] 业务类都 `partial`；字段/RPC 参数类型可序列化；hook 签名正确
 - [ ] `SendCommand/SendClientRpc/SendTargetRpc` 用 `nameof(...)`；没有直接调用 RPC 方法
 - [ ] 场景 `NetworkIdentity._netId` 非 0 且两端一致；`StartXxx` 在场景加载之后调用
-- [ ] 纯 .NET 回环测过：Local 与 Server+Client 各跑一遍（参考 `RollsRoyceClient/Tools/NetSyncVerify`）
+- [ ] 纯 .NET 回环测过：Local 与 Server+Client 各跑一遍（参考 `NetSync/Tests~/NetSyncVerify`）
 - [ ] Unity 里：ClientOnly 能收到初始状态与后续变更；Host 的本地表现和远端一致；专用服 `IsClient=false` 不误触发表现
 - [ ] 稳态 tick 零分配（没有在 tick 里 new 数组/闭包/字符串拼接；临时数据用复用的 `NetWriter`）
 - [ ] 握手校验：带合法票据能连上；无票/篡改/过期票据被拒（WebSocket 401 `WebSocket 握手被拒绝`；KCP `KCP 握手被拒绝`；TCP `TCP 握手被拒绝`）

@@ -305,12 +305,12 @@ NetSync/
 
 ## 验证
 
-仓库 `RollsRoyceClient/Tools/NetSyncVerify`（纯 .NET 控制台，引用 `Runtime/Core` 与源生成器）覆盖：
+本仓库 `Tests~/NetSyncVerify`（纯 .NET 控制台，引用 `Runtime/Core` 与源生成器）覆盖框架核心与帧同步/确定性/分析器用例（业务重连用例见 `RollsRoyceClient/Tools/NetSyncVerify`）：
 
 ```bash
-cd RollsRoyceClient/Tools/NetSyncVerify
+cd NetSync/Tests~/NetSyncVerify
 dotnet run -c Release
-# NetSync verify: 591 passed, 0 failed
+# NetSync verify: 575 passed, 0 failed
 #[perf] steady state 2000 ticks (server+client) allocated=0 bytes
 #[perf] FrameSync steady state client ticks allocated=0 bytes
 ```

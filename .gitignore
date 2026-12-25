@@ -5,4 +5,6 @@ DeterminismAnalyzer~/bin/
 DeterminismAnalyzer~/obj/
 Server~/bin/
 Server~/obj/
+Tests~/NetSyncVerify/bin/
+Tests~/NetSyncVerify/obj/
 *.user

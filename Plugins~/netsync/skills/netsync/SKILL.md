@@ -184,7 +184,7 @@ manager.StartServer();  // headless 专用服务器（无本地客户端）
 
 ## 10. 验证与排错（先看这里）
 
-- 官方验证工程：`RollsRoyceClient/Tools/NetSyncVerify`（纯 .NET 控制台，`dotnet run -c Release`，覆盖序列化、Local/Server/Client、Spawn、守卫、TCP（含令牌）、WebSocket（含路径校验）、KCP（握手/同步/RPC/>MTU 分片/令牌）、源生成器、零分配）。新特性最好先在类似回环测试里跑通再进 Unity。
+- 官方验证工程：`NetSync/Tests~/NetSyncVerify`（纯 .NET 控制台，`dotnet run -c Release`，覆盖序列化、Local/Server/Client、Spawn、守卫、TCP（含令牌）、WebSocket（含路径校验）、KCP（握手/同步/RPC/>MTU 分片/令牌）、源生成器、零分配）。新特性最好先在类似回环测试里跑通再进 Unity。
 - 常见现象 → 排查表、诊断码、IL2CPP/WebGL 注意事项见 `references/troubleshooting.md`。
 
 ## 11. references 索引
