@@ -111,6 +111,10 @@ public interface INetTransport
 | `KcpNetTransport` | 可靠 UDP（KCP，协议/参数对齐 Fantasy）：UDP 包 = `[1B KcpHeader][4B ChannelId LE][payload]`，握手 RequestConnection → WaitConfirmConnection → ConfirmConnection → ConfirmConnection（冲突回 RepeatChannelId，断开回 Disconnect）；MTU 470、nodelay(1,5,2,1)、sndwnd 8192 / rcvwnd 65535、minrto 30ms；大消息自动分片重组，单消息上限 8MB；可选 `Token`（随 RequestConnection 发送）与 `HandshakeTokenValidator`（返回非空回 Disconnect 带原因）；WebGL 下抛 `NotSupportedException` |
 | 自定义 | 实现 `INetTransport` 即可（Fantasy 房间通道等） |
 
+可选能力（自定义传输层按需实现）：
+- `IClientConnectionCloser.DisconnectClient(connId)`：`NetWorld.DisconnectConnection` 靠它真正断开底层连接；不实现时只会从 NetWorld 里移除，底层连接仍然挂着；
+- `IClientBroadcaster.SendToClients(connIds, payload)`：广播一次交给传输层，适合需要把帧再装进自己协议消息的实现。
+
 事件/数据约定：
 - 一个 `DataReceived` 的 `byte[]` 就是一条完整 NetSync 消息（传输层负责拆包/粘包）；
 - `SendToClient` / `SendToServer` 接收完整消息，负责分包发送；

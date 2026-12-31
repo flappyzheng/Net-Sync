@@ -106,6 +106,16 @@ namespace NetSync
     }
 
     /// <summary>
+    /// 可选传输层能力：同一条消息一次发给多个连接（[ClientRpc]、[SyncVar]、生成/销毁对象的广播会调用）。
+    /// 底层需要再打包的传输层（例如把帧装进自己的协议消息）可以借此只打包一次；不实现时逐个调用 SendToClient。
+    /// </summary>
+    public interface IClientBroadcaster
+    {
+        /// <param name="connectionIds">只在本次调用内有效，不要保存。</param>
+        void SendToClients(IReadOnlyList<int> connectionIds, byte[] payload);
+    }
+
+    /// <summary>
     /// 传输层抽象：只负责可靠有序的字节帧收发与连接事件。
     /// 实现：TcpNetTransport（独立进程/局域网/专用服）、Loopback（测试）、后续可接 Fantasy 房间通道。
     /// 所有事件都在主线程 Poll() 内派发。

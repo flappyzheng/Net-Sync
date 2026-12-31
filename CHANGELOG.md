@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0
+- 新增可选传输层能力 `IClientBroadcaster.SendToClients(connectionIds, payload)`：`NetWorld` 广播时一次交给传输层，需要再打包的传输层可以只打包一次。没有实现它的传输层行为不变。
+
 ## 1.3.3
 - `FrameSyncRpcEndpoint` 支持“外部承载模式”：新增无参构造、`AttachSink`、`Channel`、`Update(float)` 并实现 `IFrameSyncBehaviourHost`，可作为 `FrameSyncChannel` 的 `rpcTarget` 给纯 .NET 服务端复用（RollsRoyce BattleServer 的 `FrameSyncHostBehaviour` 副本已删除，统一使用本类型）。
 - 保持与 Unity `FrameSyncBehaviour` 相同的方法表（补全 `RpcTimeAdjust`），固定按方法名+签名排序的 RPC ID 两端一致。

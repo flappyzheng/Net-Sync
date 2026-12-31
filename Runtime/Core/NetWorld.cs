@@ -36,6 +36,7 @@ namespace NetSync
         private readonly Dictionary<uint, NetObject> _objects = new Dictionary<uint, NetObject>();
         private readonly Dictionary<object, Binding> _bindings = new Dictionary<object, Binding>(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<int, NetConnection> _connections = new Dictionary<int, NetConnection>();
+        private readonly List<int> _broadcastTargets = new List<int>();
         private readonly List<uint> _orderedIds = new List<uint>();
         private readonly NetWriter _packetWriter = new NetWriter(256);
 
@@ -1198,6 +1199,18 @@ namespace NetSync
 
         private void Broadcast(byte[] payload)
         {
+            if (_transport is IClientBroadcaster broadcaster)
+            {
+                _broadcastTargets.Clear();
+                foreach (var kv in _connections)
+                {
+                    if (!kv.Value.IsLocal) _broadcastTargets.Add(kv.Key);
+                }
+
+                if (_broadcastTargets.Count > 0) broadcaster.SendToClients(_broadcastTargets, payload);
+                return;
+            }
+
             foreach (var kv in _connections)
             {
                 var conn = kv.Value;

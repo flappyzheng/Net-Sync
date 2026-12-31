@@ -326,6 +326,7 @@ namespace NetSyncVerify
             TestServerClient();
             TestDynamicSpawn();
             TestGuardsAndAuthority();
+            TestClientBroadcaster();
             TestTcpTransport();
             TestTcpTokenValidator();
             TestWebSocketTransport();
@@ -776,6 +777,72 @@ namespace NetSyncVerify
         private static bool IterationsSafeItems(this GeneratedPlayer p)
         {
             return p.Items.Count == 1 && p.Items[0] == 9;
+        }
+
+        private sealed class RecordingTransport : INetTransport
+        {
+            public readonly List<string> Sends = new List<string>();
+            public event Action<int>? ClientConnected;
+            public event Action<int>? ClientDisconnected { add { } remove { } }
+            public event Action<int, byte[]>? DataReceived { add { } remove { } }
+            public bool IsServerActive => true;
+            public bool IsClientActive => false;
+            public bool IsClientConnected => false;
+            public void StartServer(int port) { }
+            public void StartClient(string host, int port) { }
+            public void Stop() { }
+            public void SendToClient(int connectionId, byte[] payload) => Sends.Add(connectionId.ToString());
+            public void SendToServer(byte[] payload) { }
+            public void Poll() { }
+            public void Connect(int id) => ClientConnected?.Invoke(id);
+        }
+
+        private sealed class BroadcastingTransport : INetTransport, IClientBroadcaster
+        {
+            public readonly RecordingTransport Inner = new RecordingTransport();
+            public event Action<int>? ClientConnected { add => Inner.ClientConnected += value; remove => Inner.ClientConnected -= value; }
+            public event Action<int>? ClientDisconnected { add { } remove { } }
+            public event Action<int, byte[]>? DataReceived { add { } remove { } }
+            public bool IsServerActive => true;
+            public bool IsClientActive => false;
+            public bool IsClientConnected => false;
+            public void StartServer(int port) { }
+            public void StartClient(string host, int port) { }
+            public void Stop() { }
+            public void SendToClient(int connectionId, byte[] payload) => Inner.SendToClient(connectionId, payload);
+            public void SendToServer(byte[] payload) { }
+            public void Poll() { }
+            public void SendToClients(IReadOnlyList<int> ids, byte[] payload) => Inner.Sends.Add("[" + string.Join(",", ids) + "]");
+        }
+
+        private static void TestClientBroadcaster()
+        {
+            List<string> Run(INetTransport transport, RecordingTransport recorder, bool host)
+            {
+                var world = new NetWorld();
+                if (host) world.StartHost(transport, 0);
+                else world.StartServer(transport, 0);
+                var player = new GeneratedPlayer();
+                world.RegisterSceneObject(1, new object[] { player });
+                world.SendClientRpc(player, nameof(GeneratedPlayer.RpcMsg), "nobody");
+                Check(recorder.Sends.Count == 0, "broadcast without remote connections sends nothing host=" + host);
+                recorder.Connect(5);
+                recorder.Connect(6);
+                recorder.Sends.Clear();
+                world.SendClientRpc(player, nameof(GeneratedPlayer.RpcMsg), "hi");
+                player.Hp = 1;
+                world.Tick(1);
+                var sends = new List<string>(recorder.Sends);
+                world.Stop();
+                return sends;
+            }
+
+            var broadcasting = new BroadcastingTransport();
+            Check(string.Join(";", Run(broadcasting, broadcasting.Inner, false)) == "[5,6];[5,6]", "broadcaster gets one call per message");
+            broadcasting = new BroadcastingTransport();
+            Check(string.Join(";", Run(broadcasting, broadcasting.Inner, true)) == "[5,6];[5,6]", "broadcaster excludes the host's local connection");
+            var plain = new RecordingTransport();
+            Check(string.Join(";", Run(plain, plain, false)) == "5;6;5;6", "transport without the capability still sends one by one");
         }
 
         private static void TestTcpTransport()
